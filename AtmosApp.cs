@@ -94,8 +94,7 @@ namespace Wallpaper3D
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         static readonly string[] ImageExt = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff" };
-        public static readonly string Version = "1.1";
-        public const string SiteUrl = "https://yavruetre.com/proje/atmos/";
+        public static readonly string Version = "1.1.1";
         public const string RepoUrl = "https://github.com/ismailkaraabc/atmos-wallpaper";
         // sürüm denetimi: depodaki version.json (yalnızca sürüm numarası okunur)
         public const string VersionUrl = "https://raw.githubusercontent.com/ismailkaraabc/atmos-wallpaper/main/version.json";
@@ -170,7 +169,7 @@ namespace Wallpaper3D
 
             // masaüstündekiler önce: eski katman önbelleğinin bir kerelik yeniden değerlendirmesi onlardan başlar
             var layerCheck = items.OrderBy(i => cfg.Current.Contains(i.Path, StringComparer.OrdinalIgnoreCase) ? 0 : 1).ToList();
-            new Thread(() => { RecheckLayerCache(layerCheck); JobWorker(); }) { IsBackground = true, Name = "Atmos AI" }.Start();
+            new Thread(() => { RecheckLayerCache(layerCheck); DropFragmentedLayers(layerCheck); JobWorker(); }) { IsBackground = true, Name = "Atmos AI" }.Start();
             new Thread(ThumbWorker) { IsBackground = true, Name = "Atmos thumbs" }.Start();
 
             // önce masaüstündekiler (derinlik + katman), sonra kütüphanenin geri kalanı
@@ -229,6 +228,19 @@ namespace Wallpaper3D
 
             if (!demo)
             {
+                ThreadPool.QueueUserWorkItem(_ => { Thread.Sleep(3000); Updater.Cleanup(Updater.AppDir); });
+                if (JustUpdated)
+                {
+                    var note = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+                    note.Tick += (s, e) =>
+                    {
+                        note.Stop();
+                        string msg = Loc.T("upd.done", Version);
+                        if (win.IsVisible) Toast(msg);
+                        else if (tray != null && cfg.NotifyTray && cfg.NotifyLevel != "off") tray.ShowBalloonTip(3000, "Atmos", msg, WF.ToolTipIcon.Info);
+                    };
+                    note.Start();
+                }
                 minuteTimer.Start();
                 // Oturum yeni açıldıysa Explorer masaüstünü birkaç saniye içinde kurar: erken bağlanırsak arkada kalırız.
                 // Hızlı Başlangıç açıkken Windows'un çalışma süresi sıfırlanmaz; bu yüzden otomatik başlatmada (--tray)
@@ -255,6 +267,12 @@ namespace Wallpaper3D
             }
             if (!cfg.OnboardingDone && items.Count == 0) ShowOnboarding();
             UpdateLiveStatus();
+            if (TestOffscreen)
+            {
+                // test: pencere ekran dışında ve odak almadan açılır (kullanıcı bilgisayarı kullanırken görüntü alınabilsin)
+                win.ShowActivated = false; win.ShowInTaskbar = false;
+                win.WindowStartupLocation = WindowStartupLocation.Manual; win.Left = -30000; win.Top = -30000;
+            }
             if (!startHidden) win.Show();
             SaveSoon();
         }
@@ -393,10 +411,11 @@ namespace Wallpaper3D
                 string f = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "THIRD-PARTY-NOTICES.txt");
                 if (File.Exists(f)) Process.Start("notepad.exe", "\"" + f + "\"");
             };
-            F<Button>("BtnSite").Click += (s, e) => OpenUrl(SiteUrl);
             F<Button>("BtnX").Click += (s, e) => OpenUrl(XUrl);
-            F<Button>("BtnUpdate").Click += (s, e) => CheckForUpdate(true);
-            Switch("SetUpdates", cfg.CheckUpdates, v => { cfg.CheckUpdates = v; SaveSoon(); });
+            F<Button>("BtnUpdate").Click += (s, e) => OnUpdateButton();
+            F<CheckBox>("SetAutoUpdate").IsEnabled = cfg.CheckUpdates;
+            Switch("SetUpdates", cfg.CheckUpdates, v => { cfg.CheckUpdates = v; F<CheckBox>("SetAutoUpdate").IsEnabled = v; SaveSoon(); });
+            Switch("SetAutoUpdate", cfg.AutoUpdate, v => { cfg.AutoUpdate = v; SaveSoon(); });
             F<Button>("BtnCleanNow").Click += (s, e) =>
             {
                 // klasör taraması ve silme arka planda (binlerce dosyada arayüz donmasın); kitaplık listesi arayüz iş parçacığında değişir
@@ -731,8 +750,11 @@ namespace Wallpaper3D
         // Pencere bulunduğu ekranın çalışma alanına sığsın ve ekran dışında kalmasın. Dizüstü ekranları %125-150 ölçekte
         // pencerenin varsayılan boyutundan küçüktür (başlık çubuğu ve alttaki düğmeler ekran dışında kalıyordu); harici
         // ekran çıkarılınca da pencere artık olmayan ekranda kalabilir. Ölçüler fiziksel pikseldir (monitör başına ölçekten bağımsız).
+        public static bool TestOffscreen;   // --ui-test ... offscreen
+
         void FitToScreen()
         {
+            if (TestOffscreen) return;
             try
             {
                 var h = new WindowInteropHelper(win).Handle;
@@ -1333,15 +1355,27 @@ namespace Wallpaper3D
             try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
         }
 
-        // ================= Güncelleme denetimi =================
-        // Günde en çok bir kez depodaki version.json okunur: {"version":"1.0.1","url":"https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest"}.
-        // Kişisel veri gönderilmez; indirme yapılmaz, yalnızca kullanıcıya haber verilir. Açılan bağlantı yalnızca GitHub deposu olabilir.
-        string updateUrl;
+        // ================= Güncelleme =================
+        // Günde en çok bir kez depodaki version.json okunur; kişisel veri gönderilmez. Yeni sürüm varsa haber verilir.
+        // Sürümün küçük güncelleme paketi varsa ve "kendiliğinden kur" açıksa paket indirilip kurulur (bkz. Updater):
+        // pencere kapalıyken (tepside) Atmos hemen yeni sürümle yeniden başlar, açıkken "Yeniden başlat" önerilir.
+        // Paket yoksa ya da kurulamıyorsa indirme sayfası (yalnızca GitHub deposu) önerilir.
+        string updateUrl = Updater.DefaultPage;
         bool updateBusy;
+        Updater.Info pendingUpdate;      // kullanıcının onayını bekleyen paket ("Güncelle")
+        string updateReady;              // kuruldu, yeniden başlatmayı bekleyen sürüm
+        public static bool JustUpdated;  // bu açılış bir güncellemenin ardından (--updated)
+
+        void OnUpdateButton()
+        {
+            if (updateReady != null) Restart();
+            else if (pendingUpdate != null) InstallUpdate(pendingUpdate);
+            else CheckForUpdate(true);
+        }
 
         void CheckForUpdate(bool user)
         {
-            if (demo || updateBusy) return;
+            if (demo || updateBusy || updateReady != null) return;
             // saat geri alınmışsa ya da kayıt bozuksa (gelecekteki/geçersiz zaman) denetim sonsuza dek atlanmasın
             long since = DateTime.Now.Ticks - cfg.LastUpdateCheckTicks;
             if (!user && (!cfg.CheckUpdates || (since >= 0 && since < TimeSpan.FromHours(20).Ticks))) return;
@@ -1351,33 +1385,85 @@ namespace Wallpaper3D
             if (user) F<Button>("BtnUpdate").IsEnabled = false;
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                string latest = null, url = null; bool failed = false;
-                try
-                {
-                    var j = net.Json(VersionUrl);
-                    latest = Net.S(j, "version");
-                    url = Net.S(j, "url");
-                }
+                Updater.Info info = null; bool failed = false;
+                try { info = Updater.Parse(net.Json(VersionUrl), Version); }
                 catch (Exception ex) { failed = true; Store.Log("update check: " + ex.Message); }
+                bool can = info != null && info.Newer && info.HasPackage && Updater.CanInstall(Updater.AppDir);
                 win.Dispatcher.BeginInvoke(new Action(() =>
                 {
                     updateBusy = false;
-                    F<Button>("BtnUpdate").IsEnabled = true;
-                    System.Version have, got;
-                    bool newer = latest != null && System.Version.TryParse(latest, out got) && System.Version.TryParse(Version, out have) && got > have;
-                    if (newer)
+                    var btn = F<Button>("BtnUpdate");
+                    btn.IsEnabled = true;
+                    if (info == null || !info.Newer)
                     {
-                        Uri u;
-                        updateUrl = Uri.TryCreate(url ?? "", UriKind.Absolute, out u) && u.Scheme == Uri.UriSchemeHttps && u.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) && u.AbsolutePath.StartsWith("/ismailkaraabc/atmos-wallpaper", StringComparison.OrdinalIgnoreCase) ? u.AbsoluteUri : RepoUrl + "/releases/latest";
-                        var info = F<TextBlock>("UpdateInfo");
-                        info.Text = Loc.T("upd.available", latest);
-                        info.Visibility = Visibility.Visible;
-                        Store.Log("update available: " + latest);
-                        Notify(NImportant, Loc.T("upd.available", latest), Loc.T("upd.get"), () => OpenUrl(updateUrl));
+                        if (user) Toast(failed ? Loc.T("upd.fail") : Loc.T("upd.latest"));
+                        return;
                     }
-                    else if (user) Toast(failed ? Loc.T("upd.fail") : Loc.T("upd.latest"));
+                    updateUrl = info.PageUrl;
+                    Store.Log("update available: " + info.Version + (can ? " (package)" : " (download page)"));
+                    if (can && cfg.AutoUpdate) { InstallUpdate(info); return; }
+                    var label = F<TextBlock>("UpdateInfo");
+                    label.Text = Loc.T("upd.available", info.Version);
+                    label.Visibility = Visibility.Visible;
+                    if (can)
+                    {
+                        pendingUpdate = info;
+                        btn.SetResourceReference(ContentControl.ContentProperty, "s.upd.install");
+                        Notify(NImportant, Loc.T("upd.available", info.Version), Loc.T("upd.install"), () => InstallUpdate(info));
+                    }
+                    else Notify(NImportant, Loc.T("upd.available", info.Version), Loc.T("upd.get"), () => OpenUrl(updateUrl));
                 }));
             });
+        }
+
+        void InstallUpdate(Updater.Info info)
+        {
+            if (demo || updateBusy || updateReady != null || info == null) return;
+            updateBusy = true;
+            var btn = F<Button>("BtnUpdate");
+            var label = F<TextBlock>("UpdateInfo");
+            btn.IsEnabled = false;
+            label.Text = Loc.T("upd.installing", info.Version);
+            label.Visibility = Visibility.Visible;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string err = null;
+                try { Updater.Install(net, info, Updater.AppDir); }
+                catch (Exception ex) { err = ex.Message; }
+                Store.Log(err == null ? "update installed: " + info.Version : "update install failed: " + err);
+                win.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    updateBusy = false;
+                    btn.IsEnabled = true;
+                    pendingUpdate = null;
+                    if (err != null)
+                    {
+                        // paket kurulamadı: indirme sayfası önerilir (otomatik denetim ertesi gün yeniden dener)
+                        label.Text = Loc.T("upd.available", info.Version);
+                        btn.SetResourceReference(ContentControl.ContentProperty, "s.upd.check");
+                        Notify(NImportant, Loc.T("upd.installfail"), Loc.T("upd.get"), () => OpenUrl(updateUrl));
+                        return;
+                    }
+                    updateReady = info.Version;
+                    label.Text = Loc.T("upd.ready", info.Version);
+                    btn.SetResourceReference(ContentControl.ContentProperty, "s.upd.restart");
+                    if (!win.IsVisible) Restart();   // tepside çalışıyorsa hemen yeni sürüme geç
+                    else Notify(NImportant, Loc.T("upd.ready", info.Version), Loc.T("upd.restart"), Restart);
+                }));
+            });
+        }
+
+        // Atmos'u yeniden başlatır (güncellemeden sonra yeni sürüm açılır). Yeni süreç bu süreç kapanana kadar bekler.
+        void Restart()
+        {
+            try
+            {
+                string exe = Path.Combine(Updater.AppDir, "Atmos.exe");
+                string a = "--wait " + Process.GetCurrentProcess().Id + (updateReady != null ? " --updated" : "") + (win.IsVisible ? "" : " --tray");
+                Process.Start(new ProcessStartInfo(exe, a) { WorkingDirectory = Updater.AppDir, UseShellExecute = false });
+            }
+            catch (Exception ex) { Store.Log("restart: " + ex.Message); return; }
+            Exit();
         }
 
         void OpenSourcePage(Item it)
@@ -1601,6 +1687,33 @@ namespace Wallpaper3D
             }
             Store.Log(string.Format("layers recheck: kept {0}, single {1}, failed {2}", kept, dropped, failed));
             if (failed == 0) try { File.WriteAllText(mark, ""); } catch { }   // hata olduysa bir sonraki açılışta yeniden denenir
+            TrimMemory();
+            if (changed.Count > 0) win.Dispatcher.BeginInvoke(new Action(() => { foreach (var it in changed) AfterSourceChanged(it); }));
+        }
+
+        // 1.1.1: ön plan maskesinde kopuk küçük parçalar olan katmanlar (ince nesneler kamera hareketinde eriyordu) bir kez
+        // ayıklanır; silinen katman, görsel bir sonraki kullanılışında yeni ölçütle yeniden kurulur.
+        void DropFragmentedLayers(List<Item> list)
+        {
+            if (demo) return;
+            string mark = Path.Combine(Store.DataDir, "layers-v3");
+            if (File.Exists(mark)) return;
+            var changed = new List<Item>();
+            int kept = 0, failed = 0;
+            foreach (var it in list)
+            {
+                try
+                {
+                    string lf = Store.LayerFile(it.Path), bf = Store.BgDepthFile(it.Path);
+                    if (!File.Exists(lf)) continue;
+                    if (!Depth.HasFragments(lf)) { kept++; continue; }
+                    File.Delete(lf); File.Delete(bf);
+                    changed.Add(it);
+                }
+                catch (Exception ex) { failed++; Store.Log("layers fragments " + it.Path + ": " + ex.Message); }
+            }
+            Store.Log(string.Format("layers fragments: kept {0}, rebuild {1}, failed {2}", kept, changed.Count, failed));
+            if (failed == 0) try { File.WriteAllText(mark, ""); } catch { }
             TrimMemory();
             if (changed.Count > 0) win.Dispatcher.BeginInvoke(new Action(() => { foreach (var it in changed) AfterSourceChanged(it); }));
         }

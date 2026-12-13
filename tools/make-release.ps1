@@ -1,7 +1,7 @@
 ﻿# Atmos yayın paketi: derler, dist\Atmos-<sürüm>\ klasörünü kurar, zip'ler, SHA-256 hesaplar,
 # kökteki version.json dosyasını günceller.
-# Kullanım: powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 [-Version 1.1]
-param([string]$Version = "1.1")
+# Kullanım: powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 [-Version 1.1.1]
+param([string]$Version = "1.1.1", [string]$UpdateFrom = "1.0")
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
@@ -41,8 +41,22 @@ $bytes = (Get-Item $zip).Length
 $size = "{0:N0} MB" -f ($bytes / 1MB)
 "$name.zip  $size  SHA-256 $sha" | Tee-Object -FilePath (Join-Path $dist "$name.sha256.txt")
 
-# 5) sürüm dosyası (uygulamanın güncelleme denetimi depodaki version.json dosyasını okur)
+# 5) güncelleme paketi: yalnızca uygulama ve metin dosyaları (modeller değişmediği sürece kurulu sürüm bununla güncellenir)
+$upd = Join-Path $dist "Atmos-$Version-update.zip"
+if (Test-Path $upd) { Remove-Item $upd -Force }
+$za = [IO.Compression.ZipFile]::Open($upd, [IO.Compression.ZipArchiveMode]::Create)
+try {
+    foreach ($f in "Atmos.exe", "BENIOKU.txt", "THIRD-PARTY-NOTICES.txt", "LICENSE.txt") {
+        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($za, (Join-Path $stage $f), $f, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+    }
+} finally { $za.Dispose() }
+$updSha = (Get-FileHash $upd -Algorithm SHA256).Hash
+"Atmos-$Version-update.zip  $((Get-Item $upd).Length) bytes  SHA-256 $updSha" | Tee-Object -FilePath (Join-Path $dist "Atmos-$Version-update.sha256.txt")
+
+# 6) sürüm dosyası (uygulama depodaki version.json dosyasını okur). pkgFrom: bu paketle güncellenebilen en eski sürüm;
+#    modeller ya da paket dışındaki dosyalar değiştiyse -UpdateFrom ile o sürüm verilir (eskiler indirme sayfasına yönlendirilir).
 $enc = New-Object Text.UTF8Encoding($false)
-$json = '{ "version": "' + $Version + '", "url": "https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest", "released": "' + (Get-Date -Format "yyyy-MM-dd") + '" }'
+$json = '{ "version": "' + $Version + '", "url": "https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest", "released": "' + (Get-Date -Format "yyyy-MM-dd") + '", ' +
+    '"pkg": "https://github.com/ismailkaraabc/atmos-wallpaper/releases/download/v' + $Version + '/Atmos-' + $Version + '-update.zip", "pkgSha256": "' + $updSha + '", "pkgFrom": "' + $UpdateFrom + '" }'
 [IO.File]::WriteAllText((Join-Path $root "version.json"), $json + "`n", $enc)
 Write-Host "Tamam: $zip"

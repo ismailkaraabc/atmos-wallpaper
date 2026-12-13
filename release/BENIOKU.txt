@@ -1,4 +1,4 @@
-ATMOS WALLPAPER 1.1 — canlı derinlik duvar kağıtları
+ATMOS WALLPAPER 1.1.1 — canlı derinlik duvar kağıtları
 https://github.com/ismailkaraabc/atmos-wallpaper · X: @yavruetre_tr
 
 BAŞLARKEN
@@ -27,7 +27,7 @@ GİZLİLİK
   Lisans: GPL-3.0, kaynak kod: https://github.com/ismailkaraabc/atmos-wallpaper · Üçüncü taraf lisansları: THIRD-PARTY-NOTICES.txt
 
 
-ATMOS WALLPAPER 1.1 — live depth wallpapers (English)
+ATMOS WALLPAPER 1.1.1 — live depth wallpapers (English)
 
 GETTING STARTED
   1. If you installed with the setup file (AtmosSetup), open "Atmos Wallpaper" from the Start menu.

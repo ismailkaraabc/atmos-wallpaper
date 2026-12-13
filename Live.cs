@@ -181,6 +181,35 @@ namespace Wallpaper3D
             return sb.ToString().Trim();
         }
 
+        [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int l, int t, int r, int b);
+        [DllImport("gdi32.dll")] static extern int CombineRgn(IntPtr dst, IntPtr a, IntPtr b, int mode);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+        [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr h, IntPtr rgn, bool redraw);
+
+        // Bir monitörü tam kaplayan OpenGL penceresini ekran kartı sürücüsü "tam ekran uygulama" sayıp kareyi masaüstü
+        // birleştiricisini atlayarak doğrudan ekrana basabiliyor: "Masaüstünü göster" denince (masaüstü öne gelince) yalnızca
+        // duvar kağıdı görünüyor, simgeler ve görev çubuğu kayboluyordu. Bu yüzden pencere hiçbir monitörü tam kaplamaz:
+        // her monitörde 1 piksellik bir şerit pencerenin dışında bırakılır (görev çubuğunun altında; yoksa en alttaki satır).
+        static void ExcludeStrips(IntPtr h, List<Mon> mons, Rectangle virt)
+        {
+            try
+            {
+                IntPtr rgn = CreateRectRgn(0, 0, virt.Width, virt.Height);
+                foreach (var m in mons)
+                {
+                    int x = m.Bounds.Left - virt.Left, y = m.Bounds.Top - virt.Top, w = m.Bounds.Width, hh = m.Bounds.Height;
+                    IntPtr cut = m.Work.Top > m.Bounds.Top ? CreateRectRgn(x, y, x + w, y + 1)                 // görev çubuğu üstte
+                        : m.Work.Left > m.Bounds.Left ? CreateRectRgn(x, y, x + 1, y + hh)                      // solda
+                        : m.Work.Right < m.Bounds.Right ? CreateRectRgn(x + w - 1, y, x + w, y + hh)            // sağda
+                        : CreateRectRgn(x, y + hh - 1, x + w, y + hh);                                          // altta ya da gizli
+                    CombineRgn(rgn, rgn, cut, 4 /*RGN_DIFF*/);
+                    DeleteObject(cut);
+                }
+                SetWindowRgn(h, rgn, true);   // bölgenin sahipliği sisteme geçer
+            }
+            catch (Exception ex) { Store.Log("live: window region failed: " + ex.Message); }
+        }
+
         List<Mon> startMons;
         Rectangle virtRect;
         W32.RECT createdRect;
@@ -223,6 +252,7 @@ namespace Wallpaper3D
                 {
                     created = new DesktopWindow();
                     created.CreateHandle(cp);
+                    ExcludeStrips(created.Handle, startMons, virt);
                     if (mode == "progman")
                     {
                         // Windows 11 24H2+: Progman yönlendirme yüzeyi kullanmadığı için katmanlı çocuk pencere gerekir

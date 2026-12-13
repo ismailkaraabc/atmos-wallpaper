@@ -246,6 +246,12 @@ namespace Wallpaper3D
 
                 // küçük kırıntıları temizle, maskeyi fotoğraf kenarına oturt (yumuşak alfa)
                 hard = Threshold(BoxMean(hard, W, H, 2), 0.5f);
+                // asıl ön plandan kopuk küçük parçaları maskeden çıkar (bkz. DropFragments); kalan ön plan yetersizse katmanlama yok
+                if (DropFragments(hard, W, H) > 0)
+                {
+                    int left = 0; for (int i = 0; i < n; i++) if (hard[i] > 0) left++;
+                    if ((double)left / n < 0.015) return false;
+                }
                 var alpha = Guided(I, hard, W, H, Math.Max(3, W / 320), 1e-3f);
                 for (int i = 0; i < n; i++) alpha[i] = Math.Max(0, Math.Min(1, (alpha[i] - 0.22f) / 0.56f));
                 // sınırda gerçek bir derinlik sıçraması yoksa (ör. uzaklaşan zemin) ayırma sahte bir kesik yaratır:
@@ -374,6 +380,54 @@ namespace Wallpaper3D
             if (edge == 0) return false;
             double strongFrac = (double)strong / edge, meanJump = sum / edge;
             return strongFrac >= 0.65 && meanJump >= 0.15;
+        }
+
+        // Ön plan maskesinden, asıl ön plandan kopuk küçük parçaları siler; silinen piksel sayısını döndürür.
+        // Neden: eşik, uzaktaki ince bir nesnenin (direk, haç, dal) yalnızca birkaç parçasını ön plana alabiliyor. Parçanın
+        // çevresi doldurma bölgesine girer ve nesnenin ön plana alınmayan kısmı (direğin gövdesi) bulanık dolguyla değişir:
+        // kamera hareketinde nesne erimiş görünür. Parça atılınca nesne bütün olarak arka planda, kendi derinliğiyle kalır.
+        static int DropFragments(float[] hard, int W, int H)
+        {
+            int n = W * H;
+            var label = new int[n]; var areas = new List<int> { 0 }; var stack = new int[n];
+            for (int s = 0; s < n; s++)
+            {
+                if (hard[s] <= 0 || label[s] != 0) continue;
+                int id = areas.Count, area = 0, sp = 0;
+                stack[sp++] = s; label[s] = id;
+                while (sp > 0)
+                {
+                    int p = stack[--sp]; area++;
+                    int x = p % W;
+                    if (x > 0 && hard[p - 1] > 0 && label[p - 1] == 0) { label[p - 1] = id; stack[sp++] = p - 1; }
+                    if (x < W - 1 && hard[p + 1] > 0 && label[p + 1] == 0) { label[p + 1] = id; stack[sp++] = p + 1; }
+                    if (p >= W && hard[p - W] > 0 && label[p - W] == 0) { label[p - W] = id; stack[sp++] = p - W; }
+                    if (p < n - W && hard[p + W] > 0 && label[p + W] == 0) { label[p + W] = id; stack[sp++] = p + W; }
+                }
+                areas.Add(area);
+            }
+            int largest = 0; foreach (int a in areas) if (a > largest) largest = a;
+            double min = Math.Max(n * 0.002, largest * 0.05);
+            int removed = 0;
+            for (int i = 0; i < n; i++) if (label[i] != 0 && areas[label[i]] < min) { hard[i] = 0; removed++; }
+            return removed;
+        }
+
+        // Kayıtlı katmanın maskesinde böyle kopuk parça var mı? (eski önbellek: varsa katman yeniden kurulmalı)
+        // Eşik ölçümle seçildi: bozuk görünen eski katmanlarda oran %0,02 ve üstü, yeni ölçütle kurulanlarda %0,008 ve altı.
+        public static bool HasFragments(string layerPng) { return FragmentShare(layerPng) > 0.0001; }
+
+        // maskedeki kopuk parçaların görsele oranı
+        public static double FragmentShare(string layerPng)
+        {
+            using (var L = new Bitmap(layerPng))
+            {
+                int W = L.Width, H = L.Height;
+                var lp = GetPixels(L);
+                var hard = new float[W * H];
+                for (int i = 0; i < lp.Length; i++) hard[i] = ((lp[i] >> 24) & 255) > 127 ? 1 : 0;
+                return (double)DropFragments(hard, W, H) / (W * H);
+            }
         }
 
         // 1.0'ın katman önbelleğini yeni ölçütle yeniden değerlendirir (LaMa yeniden çalışmaz).

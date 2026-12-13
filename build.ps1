@@ -5,9 +5,9 @@ $out = if ($args.Count -gt 0) { $args[0] } else { "Atmos.exe" }
 Set-Location $PSScriptRoot
 if (-not (Test-Path atmos.ico)) { & "$PSScriptRoot\tools\make-icon.ps1" -Out "$PSScriptRoot\atmos.ico" | Out-Null }
 & "$F\csc.exe" /nologo /target:winexe /codepage:65001 /optimize+ /platform:anycpu `
-    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Xaml.dll `
+    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Xaml.dll /r:System.IO.Compression.dll `
     /r:"$F\WPF\PresentationFramework.dll" /r:"$F\WPF\PresentationCore.dll" /r:"$F\WPF\WindowsBase.dll" `
     /resource:Ui.xaml,Atmos.Ui.xaml /resource:Strings.txt,Atmos.Strings.txt /resource:atmos.ico,Atmos.atmos.ico `
     /win32icon:atmos.ico /win32manifest:app.manifest /out:$out `
-    Program.cs AtmosApp.cs AtmosApp.Topics.cs Library.cs Loc.cs Common.cs Images.cs GL.cs Depth.cs Ort.cs Live.cs Sources.cs Caption.cs
+    Program.cs AtmosApp.cs AtmosApp.Topics.cs Library.cs Loc.cs Common.cs Images.cs GL.cs Depth.cs Ort.cs Live.cs Sources.cs Caption.cs Update.cs
 if ($LASTEXITCODE -eq 0) { Write-Host "Tamam: $out olusturuldu." }

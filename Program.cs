@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: System.Reflection.AssemblyTitle("Atmos Wallpaper")]
 [assembly: System.Reflection.AssemblyProduct("Atmos Wallpaper")]
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.1.0")]
 
 namespace Wallpaper3D
 {
@@ -43,6 +43,43 @@ namespace Wallpaper3D
             {
                 bool ok = Depth.BuildLayers(args[1], args[2], args[3], args[4], Path.GetTempPath());
                 File.WriteAllText(args[3] + ".txt", ok ? "layered" : "single");
+                return 0;
+            }
+            // --update-test <çıktı.txt> <kullanılan sürüm> [version.json paket.zip]
+            // Güncellemeyi bu exe'nin kendi klasöründe sınar. Dosyalar verilirse ağ kullanılmaz (yerel version.json + paket),
+            // verilmezse gerçek version.json okunur ve paket GitHub'dan indirilir.
+            if (args.Length >= 3 && args[0] == "--update-test")
+            {
+                var sb = new System.Text.StringBuilder();
+                try
+                {
+                    var js = new System.Web.Script.Serialization.JavaScriptSerializer();
+                    var net = new Net();
+                    object j = args.Length >= 5 ? js.DeserializeObject(File.ReadAllText(args[3])) : net.Json(AtmosApp.VersionUrl);
+                    var info = Updater.Parse(j, args[2]);
+                    sb.AppendLine("version=" + info.Version + " newer=" + info.Newer + " package=" + info.HasPackage + " page=" + info.PageUrl);
+                    sb.AppendLine("canInstall=" + Updater.CanInstall(Updater.AppDir));
+                    if (info.Newer && info.HasPackage)
+                    {
+                        if (args.Length >= 5) Updater.Apply(File.ReadAllBytes(args[4]), info.PkgSha, info.Version, Updater.AppDir);
+                        else Updater.Install(net, info, Updater.AppDir);
+                        sb.AppendLine("installed");
+                    }
+                }
+                catch (Exception ex) { sb.AppendLine("error: " + ex.Message); }
+                File.WriteAllText(args[1], sb.ToString());
+                return 0;
+            }
+            // --fragments <çıktı.txt> <katman.png>...   her katman için: maskede kopuk parça var mı
+            if (args.Length >= 3 && args[0] == "--fragments")
+            {
+                var sb = new System.Text.StringBuilder();
+                for (int i = 2; i < args.Length; i++)
+                {
+                    string r; try { r = (Depth.FragmentShare(args[i]) * 100).ToString("0.000", CultureInfo.InvariantCulture) + (Depth.HasFragments(args[i]) ? " fragments" : " clean"); } catch (Exception ex) { r = "error " + ex.Message; }
+                    sb.AppendLine(Path.GetFileName(args[i]) + " " + r);
+                }
+                File.WriteAllText(args[1], sb.ToString());
                 return 0;
             }
             if (args.Length >= 3 && args[0] == "--upscale")
@@ -248,6 +285,7 @@ namespace Wallpaper3D
             if (args.Length >= 3 && args[0] == "--ui-test")
             {
                 var tapp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnMainWindowClose };
+                AtmosApp.TestOffscreen = Array.IndexOf(args, "offscreen") >= 0;
                 var t = new AtmosApp(tapp, false, true);
                 t.ShowPage(args[1]);
                 for (int i = 3; i < args.Length; i++)
@@ -324,6 +362,14 @@ namespace Wallpaper3D
                 }
             }
 
+            // yeniden başlatma (güncelleme): önceki süreç kapanana kadar bekle, yoksa "zaten açık" sayılıp çıkılırdı
+            int wi = Array.IndexOf(args, "--wait");
+            if (wi >= 0 && wi + 1 < args.Length)
+            {
+                int pid;
+                if (int.TryParse(args[wi + 1], out pid)) try { Process.GetProcessById(pid).WaitForExit(20000); } catch { }
+            }
+            AtmosApp.JustUpdated = Array.IndexOf(args, "--updated") >= 0;
             bool created;
             using (var m = new Mutex(true, "Atmos_SingleInstance", out created))
             {

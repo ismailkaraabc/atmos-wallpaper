@@ -1216,9 +1216,6 @@
             <TextBlock x:Name="AboutText" Style="{StaticResource Sub}" Margin="0,6,0,0"/>
             <TextBlock x:Name="UpdateInfo" Style="{StaticResource Sub}" Foreground="{DynamicResource Accent}" Margin="0,4,0,0" Visibility="Collapsed"/>
             <WrapPanel Margin="0,14,0,0">
-              <Button x:Name="BtnSite" Style="{StaticResource Btn}" Margin="0,0,8,8">
-                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE774;" Style="{StaticResource Glyph}" FontSize="12" Margin="0,0,7,0"/><TextBlock Text="yavruetre.com"/></StackPanel>
-              </Button>
               <Button x:Name="BtnX" Style="{StaticResource Btn}" Margin="0,0,8,8">
                 <StackPanel Orientation="Horizontal"><TextBlock Text="𝕏" FontSize="13" FontWeight="Bold" Margin="0,0,7,0" VerticalAlignment="Center"/><TextBlock Text="@yavruetre_tr"/></StackPanel>
               </Button>
@@ -1226,6 +1223,7 @@
               <Button x:Name="BtnLicenses" Style="{StaticResource Btn}" Content="{DynamicResource s.set.licenses}" Margin="0,0,8,8"/>
             </WrapPanel>
             <CheckBox x:Name="SetUpdates" Style="{StaticResource Switch}" Content="{DynamicResource s.upd.auto}" Margin="0,6,0,0"/>
+            <CheckBox x:Name="SetAutoUpdate" Style="{StaticResource Switch}" Content="{DynamicResource s.upd.autoinstall}" Margin="0,8,0,0"/>
           </StackPanel>
         </Border>
       </StackPanel>

@@ -268,9 +268,29 @@ namespace Wallpaper3D
             return u;
         }
 
-        byte[] Fetch(string url, long max, bool image)
+        // allow verilirse güvenilir sunucu listesi yerine o kural uygulanır (yönlendirmeler dahil, yalnızca HTTPS)
+        static Uri Checked(string url, Func<Uri, bool> allow)
         {
-            Uri u = Safe(url);
+            if (allow == null) return Safe(url);
+            Uri u;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out u) || u.Scheme != Uri.UriSchemeHttps || !allow(u)) throw new Exception("untrusted url");
+            return u;
+        }
+
+        // Güncelleme paketi: yalnızca bu deponun GitHub sürüm dosyaları; yönlendirme yalnızca GitHub'ın dosya sunucularına gidebilir
+        public byte[] GetRelease(string url, long max)
+        {
+            return Fetch(url, max, false, u =>
+            {
+                string h = u.Host.ToLowerInvariant();
+                return (h == "github.com" && u.AbsolutePath.StartsWith(Updater.RepoPath + "/releases/download/", StringComparison.Ordinal))
+                    || HostMatches(h, "githubusercontent.com");
+            });
+        }
+
+        byte[] Fetch(string url, long max, bool image, Func<Uri, bool> allow = null)
+        {
+            Uri u = Checked(url, allow);
             for (int hop = 0; hop < 6; hop++)
             {
                 var req = (HttpWebRequest)WebRequest.Create(u);
@@ -290,7 +310,7 @@ namespace Wallpaper3D
                     {
                         string loc = resp.Headers[HttpResponseHeader.Location];
                         if (string.IsNullOrEmpty(loc)) throw new Exception("redirect without location");
-                        u = Safe(new Uri(u, loc).ToString());
+                        u = Checked(new Uri(u, loc).ToString(), allow);
                         continue;
                     }
                     if (code == 429)

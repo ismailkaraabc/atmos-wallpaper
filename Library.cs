@@ -91,6 +91,7 @@ namespace Wallpaper3D
         public bool StartupDefaulted;            // "Windows ile başlat" ilk açılışta bir kez açıldı (sonra kullanıcının seçimi geçerli)
         public bool LegacyTaskRemoved;           // 1.0 öncesi denemelerden kalan "Atmos" zamanlanmış görevi silindi
         public bool CheckUpdates = true;         // günde bir kez sitedeki version.json okunur
+        public bool AutoUpdate = true;           // yeni sürümün küçük güncelleme paketi kendiliğinden kurulur
         public long LastUpdateCheckTicks;
 
         // ---- otomatik değişim (tek yerden: "Otomatik" sekmesi) ----
