@@ -1,0 +1,55 @@
+ATMOS WALLPAPER 1.0 — canlı derinlik duvar kağıtları
+https://github.com/ismailkaraabc/atmos-wallpaper · X: @yavruetre_tr
+
+BAŞLARKEN
+  1. Kurulum dosyasıyla (AtmosSetup) yüklediysen Başlat menüsünden "Atmos Wallpaper"ı aç.
+     Zip sürümünü kullanıyorsan bu klasörü kalıcı bir yere taşı (ör. Belgeler\Atmos) ve Atmos.exe'yi çalıştır;
+     "depth" klasörü Atmos.exe'nin yanında kalmalı.
+  2. "Neleri seversin?" ekranında birkaç konu seç ve "Başla"ya bas.
+  3. Fareni gezdir: masaüstün derinleşir. Pencereyi kapatınca Atmos sistem tepsisinde çalışmaya devam eder.
+
+  Windows SmartScreen uyarı verirse: "Ek bilgi" → "Yine de çalıştır".
+  Atmos Windows açıldığında kendiliğinden başlar; Ayarlar > Genel > "Windows ile başlat" ile kapatabilirsin.
+
+KISAYOLLAR (her yerde)
+  Ctrl+Alt+Shift + →  sonraki duvar kağıdı      Ctrl+Alt+Shift + ←  önceki
+  Ctrl+Alt+Shift + P  duraklat / sürdür         Ctrl+Alt+Shift + F  favori
+  Ctrl+Alt+Shift + I  masaüstü yazısı aç / kapa
+
+KALDIRMA
+  Kurulum sürümü: Windows Ayarları > Uygulamalar > Yüklü uygulamalar > Atmos Wallpaper > Kaldır
+  (ya da kurulum klasöründeki Uninstall.exe). Kitaplığını silmek isteyip istemediğin sorulur.
+  Zip sürümü: Ayarlar'dan "Windows ile başlat"ı kapat, tepsi simgesinden Çıkış de, bu klasörü sil.
+  Kitaplığın ve ayarların %APPDATA%\Atmos klasöründedir; istersen onu da silebilirsin.
+
+GİZLİLİK
+  Hesap, reklam, analitik yok. Yapay zekâ bilgisayarında çalışır. Ayrıntılar: https://github.com/ismailkaraabc/atmos-wallpaper/blob/main/PRIVACY.md
+  Lisans: GPL-3.0, kaynak kod: https://github.com/ismailkaraabc/atmos-wallpaper · Üçüncü taraf lisansları: THIRD-PARTY-NOTICES.txt
+
+
+ATMOS WALLPAPER 1.0 — live depth wallpapers (English)
+
+GETTING STARTED
+  1. If you installed with the setup file (AtmosSetup), open "Atmos Wallpaper" from the Start menu.
+     Using the zip version? Move this folder somewhere permanent (e.g. Documents\Atmos) and run Atmos.exe;
+     keep the "depth" folder next to Atmos.exe.
+  2. Pick a few topics on the "What do you like?" screen and press "Start".
+  3. Move your mouse: your desktop gains depth. Closing the window keeps Atmos running in the system tray.
+
+  If Windows SmartScreen shows a warning: "More info" → "Run anyway".
+  Atmos starts with Windows; turn this off in Settings > General > "Start with Windows".
+
+SHORTCUTS (anywhere)
+  Ctrl+Alt+Shift + →  next wallpaper      Ctrl+Alt+Shift + ←  previous
+  Ctrl+Alt+Shift + P  pause / resume      Ctrl+Alt+Shift + F  favorite
+  Ctrl+Alt+Shift + I  desktop caption on / off
+
+UNINSTALL
+  Installed version: Windows Settings > Apps > Installed apps > Atmos Wallpaper > Uninstall
+  (or Uninstall.exe in the install folder). You will be asked whether to delete your library too.
+  Zip version: turn off "Start with Windows" in Settings, choose Exit from the tray icon, and delete this folder.
+  Your library and settings are in %APPDATA%\Atmos; delete it too if you like.
+
+PRIVACY
+  No account, ads or analytics. The AI runs on your computer. Details: https://github.com/ismailkaraabc/atmos-wallpaper/blob/main/PRIVACY.md
+  License: GPL-3.0, source code: https://github.com/ismailkaraabc/atmos-wallpaper · Third-party licenses: THIRD-PARTY-NOTICES.txt

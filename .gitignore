@@ -1,0 +1,13 @@
+# derleme çıktıları
+*.exe
+dist/
+# yapay zekâ modelleri ve çalışma zamanı (büyük dosyalar; Releases'teki pakette gelir, README'ye bakın)
+depth/
+# yerel dosyalar
+yedek/
+site/
+.claude/
+/BENIOKU.txt
+/GELISTIRMELER-*.txt
+tools/serve-site.js
+tools/zip-site.ps1

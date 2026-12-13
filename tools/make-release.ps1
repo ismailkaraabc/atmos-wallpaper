@@ -1,0 +1,48 @@
+﻿# Atmos yayın paketi: derler, dist\Atmos-<sürüm>\ klasörünü kurar, zip'ler, SHA-256 hesaplar,
+# kökteki version.json dosyasını günceller.
+# Kullanım: powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 [-Version 1.0]
+param([string]$Version = "1.0")
+$ErrorActionPreference = "Stop"
+$root = Split-Path $PSScriptRoot -Parent
+Set-Location $root
+
+# 0) uygulamadaki sürüm bu sürümle aynı olmalı (güncelleme denetimi bunu karşılaştırır)
+if ((Get-Content "$root\AtmosApp.cs" -Raw) -notmatch "public static readonly string Version = `"$([Regex]::Escape($Version))`";") {
+    throw "AtmosApp.cs içindeki Version `"$Version`" değil — önce onu güncelle" }
+
+# 1) derle (çalışan Atmos.exe kilitli olabileceği için geçici adla)
+& powershell -NoProfile -ExecutionPolicy Bypass -File "$root\build.ps1" "AtmosRelease.exe"
+if (-not (Test-Path "$root\AtmosRelease.exe")) { throw "derleme başarısız" }
+
+# 2) paket klasörü
+$name = "Atmos-$Version-Windows-x64"
+$dist = Join-Path $root "dist"
+$stage = Join-Path $dist "Atmos-$Version"
+if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+New-Item -ItemType Directory -Force $stage | Out-Null
+Move-Item "$root\AtmosRelease.exe" "$stage\Atmos.exe" -Force
+# yalnızca çalışma için gerekenler (node.exe / .js / node_modules artık kullanılmıyor)
+New-Item -ItemType Directory -Force "$stage\depth" | Out-Null
+foreach ($f in "onnxruntime.dll", "model.onnx", "lama_fp32.onnx", "upscale_x2.onnx") { Copy-Item "$root\depth\$f" "$stage\depth\$f" }
+Copy-Item "$root\release\BENIOKU.txt" "$stage\BENIOKU.txt"
+Copy-Item "$root\THIRD-PARTY-NOTICES.txt" "$stage\THIRD-PARTY-NOTICES.txt"
+Copy-Item "$root\LICENSE" "$stage\LICENSE.txt"
+if (Test-Path "$root\release\licenses") { Copy-Item "$root\release\licenses" "$stage\licenses" -Recurse }
+
+# 3) zip (klasör adıyla birlikte: açınca "Atmos-1.0" klasörü çıkar)
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = Join-Path $dist "$name.zip"
+if (Test-Path $zip) { Remove-Item $zip -Force }
+[IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
+
+# 4) özet
+$sha = (Get-FileHash $zip -Algorithm SHA256).Hash
+$bytes = (Get-Item $zip).Length
+$size = "{0:N0} MB" -f ($bytes / 1MB)
+"$name.zip  $size  SHA-256 $sha" | Tee-Object -FilePath (Join-Path $dist "$name.sha256.txt")
+
+# 5) sürüm dosyası (uygulamanın güncelleme denetimi depodaki version.json dosyasını okur)
+$enc = New-Object Text.UTF8Encoding($false)
+$json = '{ "version": "' + $Version + '", "url": "https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest", "released": "' + (Get-Date -Format "yyyy-MM-dd") + '" }'
+[IO.File]::WriteAllText((Join-Path $root "version.json"), $json + "`n", $enc)
+Write-Host "Tamam: $zip"
