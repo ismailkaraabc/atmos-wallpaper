@@ -1,7 +1,7 @@
 ﻿# Atmos yayın paketi: derler, dist\Atmos-<sürüm>\ klasörünü kurar, zip'ler, SHA-256 hesaplar,
 # kökteki version.json dosyasını günceller.
-# Kullanım: powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 [-Version 1.0]
-param([string]$Version = "1.0")
+# Kullanım: powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 [-Version 1.1]
+param([string]$Version = "1.1")
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root

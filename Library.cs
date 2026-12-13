@@ -87,7 +87,7 @@ namespace Wallpaper3D
         public string Theme = "system";         // system, light, dark
         public bool OnboardingDone;
         public bool TrayHintShown;               // "Atmos arka planda çalışıyor" bildirimi bir kez gösterildi
-        public bool PreviewsSeeded;              // her konudan 2 önizleme görseli bir kez indirildi
+        public bool PreviewsSeeded;              // Keşfet ilk açıldığında her konudan 1 kapak önizlemesi bir kez indirildi
         public bool StartupDefaulted;            // "Windows ile başlat" ilk açılışta bir kez açıldı (sonra kullanıcının seçimi geçerli)
         public bool LegacyTaskRemoved;           // 1.0 öncesi denemelerden kalan "Atmos" zamanlanmış görevi silindi
         public bool CheckUpdates = true;         // günde bir kez sitedeki version.json okunur
@@ -107,7 +107,8 @@ namespace Wallpaper3D
 
         public bool LiveOn;
         public int Fps = 0;                     // 0 otomatik, 30, 60
-        public string Quality = "auto";         // auto, high, balanced
+        public string Quality = "auto";         // auto, high, balanced, low
+        public int AutoLevel = 1;                // otomatik kipte en son ölçülen çizim düzeyi (bkz. LiveWallpaper.AutoLevel)
         public bool PauseBattery = true, PauseFull = true, StaticSync = true, AutoEnhance = true, Invert;
         public double DiskGb = 3;
         public List<string> Folders = new List<string>();

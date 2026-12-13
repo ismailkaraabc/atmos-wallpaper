@@ -87,6 +87,7 @@ namespace Wallpaper3D
         [DllImport(L)] public static extern void glDisable(uint cap);
         [DllImport(L)] public static extern void glBlendFunc(uint s, uint d);
         [DllImport(L)] public static extern void glFinish();
+        [DllImport(L)] public static extern IntPtr glGetString(uint name);
         [DllImport(L)] public static extern void glReadPixels(int x, int y, int w, int h, uint fmt, uint type, IntPtr data);
     }
 
@@ -134,6 +135,10 @@ namespace Wallpaper3D
         public float CapInsetTop, CapInsetBottom;   // görev çubuğu payı (piksel)
     }
 
+    // Ekran dışı çizim hedefi (FBO + doku). Canlı duvar kağıdında her monitörün son karesi burada tutulur:
+    // değişmeyen ya da örtülü monitör yeniden hesaplanmaz, yalnızca bu doku pencereye kopyalanır.
+    class RenderTarget { public uint Fbo, Tex; public int W, H; }
+
     // OpenGL ile derinlik-paralaksı çizen sınıf. Oluşturulduğu iş parçacığında kullanılmalıdır.
     class GLView : IDisposable
     {
@@ -170,7 +175,7 @@ namespace Wallpaper3D
 
         readonly IntPtr hwnd;
         IntPtr hdc, ctx;
-        uint prog;
+        uint prog, blitProg;
         uint fbo, fboTex;
         int fboW, fboH;
         readonly System.Collections.Generic.Dictionary<string, int> loc = new System.Collections.Generic.Dictionary<string, int>();   // uniform konumları
@@ -398,6 +403,11 @@ void main() {
 
         uint BuildProgram(bool grad)
         {
+            return BuildProgram(VS, (grad ? "#extension GL_ARB_shader_texture_lod : require\n#define GRAD\n" : "") + FS);
+        }
+
+        uint BuildProgram(string vs, string fs)
+        {
             var createShader = Fn<CreateShaderD>("glCreateShader");
             var shaderSource = Fn<ShaderSourceD>("glShaderSource");
             var compile = Fn<UIntD>("glCompileShader");
@@ -410,7 +420,7 @@ void main() {
             var getProgramLog = Fn<GetLogD>("glGetProgramInfoLog");
 
             uint p = createProgram();
-            foreach (var pair in new[] { new object[] { GL.VERTEX_SHADER, VS }, new object[] { GL.FRAGMENT_SHADER, (grad ? "#extension GL_ARB_shader_texture_lod : require\n#define GRAD\n" : "") + FS } })
+            foreach (var pair in new[] { new object[] { GL.VERTEX_SHADER, vs }, new object[] { GL.FRAGMENT_SHADER, fs } })
             {
                 uint s = createShader((uint)pair[0]);
                 shaderSource(s, 1, new[] { (string)pair[1] }, null);
@@ -641,20 +651,113 @@ void main() {
             GL.glClear(GL.COLOR_BUFFER_BIT);
         }
 
-        // ---- ekran dışı çizim (önizleme): FBO + geri okuma ----
-        public bool BeginOffscreen(int w, int h)
+        const uint FB = 0x8D40, COLOR0 = 0x8CE0;
+        bool fboLoaded;
+
+        bool LoadFbo()
         {
-            MakeCurrent();
-            if (genFb == null)
+            if (!fboLoaded)
             {
+                fboLoaded = true;
                 genFb = TryFn<GenD>("glGenFramebuffers") ?? TryFn<GenD>("glGenFramebuffersEXT");
                 delFb = TryFn<GenD>("glDeleteFramebuffers") ?? TryFn<GenD>("glDeleteFramebuffersEXT");
                 bindFb = TryFn<BindD>("glBindFramebuffer") ?? TryFn<BindD>("glBindFramebufferEXT");
                 fbTex = TryFn<FbTexD>("glFramebufferTexture2D") ?? TryFn<FbTexD>("glFramebufferTexture2DEXT");
                 fbStatus = TryFn<StatusD>("glCheckFramebufferStatus") ?? TryFn<StatusD>("glCheckFramebufferStatusEXT");
-                if (genFb == null || bindFb == null || fbTex == null) throw new Exception("framebuffer object");
             }
-            const uint FB = 0x8D40, COLOR0 = 0x8CE0;
+            return genFb != null && delFb != null && bindFb != null && fbTex != null;
+        }
+
+        // ekran kartı ve sürücü (günlük için)
+        public string Info()
+        {
+            try { return Marshal.PtrToStringAnsi(GL.glGetString(0x1F01)) + " | " + Marshal.PtrToStringAnsi(GL.glGetString(0x1F02)); }
+            catch { return "?"; }
+        }
+
+        // ---- çizim hedefleri (canlı duvar kağıdı): monitör başına önbellek ----
+        const string BlitVS = @"
+varying vec2 v;
+void main() { v = gl_MultiTexCoord0.xy; gl_Position = vec4(gl_Vertex.xy, 0.0, 1.0); }";
+        const string BlitFS = @"
+uniform sampler2D tex;
+varying vec2 v;
+void main() { gl_FragColor = vec4(texture2D(tex, v).rgb, 1.0); }";
+
+        // false: ekran kartı çizim hedefini desteklemiyor (çağıran doğrudan pencereye çizer)
+        public bool TargetsAvailable()
+        {
+            try
+            {
+                MakeCurrent();
+                if (!LoadFbo()) return false;
+                if (blitProg == 0)
+                {
+                    blitProg = BuildProgram(BlitVS, BlitFS);
+                    glUseProgram(blitProg);
+                    glUniform1i(getU(blitProg, "tex"), 0);
+                    glUseProgram(prog);
+                    DeleteTarget(CreateTarget(64, 64));   // sürücü gerçekten dokuya çizebiliyor mu
+                }
+                return true;
+            }
+            catch (Exception ex) { Store.Log("gl: no render targets (" + ex.Message.Trim() + ")"); return false; }
+        }
+
+        public RenderTarget CreateTarget(int w, int h)
+        {
+            var t = new RenderTarget { W = Math.Max(1, w), H = Math.Max(1, h) };
+            var ids = new uint[1];
+            GL.glGenTextures(1, ids); t.Tex = ids[0];
+            glActiveTexture(GL.TEXTURE0);
+            GL.glBindTexture(GL.TEXTURE_2D, t.Tex);
+            GL.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, (int)GL.LINEAR);
+            GL.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, (int)GL.LINEAR);
+            GL.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, (int)GL.CLAMP_TO_EDGE);
+            GL.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_T, (int)GL.CLAMP_TO_EDGE);
+            GL.glTexImage2D(GL.TEXTURE_2D, 0, (int)GL.RGBA, t.W, t.H, 0, GL.BGRA, GL.UNSIGNED_BYTE, IntPtr.Zero);
+            genFb(1, ids); t.Fbo = ids[0];
+            bindFb(FB, t.Fbo);
+            fbTex(FB, COLOR0, GL.TEXTURE_2D, t.Tex, 0);
+            bool ok = fbStatus == null || fbStatus(FB) == 0x8CD5;
+            bindFb(FB, 0);
+            if (!ok) { DeleteTarget(t); throw new Exception("framebuffer incomplete"); }
+            return t;
+        }
+
+        public void DeleteTarget(RenderTarget t)
+        {
+            if (t == null) return;
+            if (t.Fbo != 0) delFb(1, new[] { t.Fbo });
+            if (t.Tex != 0) GL.glDeleteTextures(1, new[] { t.Tex });
+            t.Fbo = 0; t.Tex = 0;
+        }
+
+        // bundan sonraki Draw çağrıları hedefe gider (görünüm alanı: 0, 0, t.W, t.H)
+        public void BeginTarget(RenderTarget t) { bindFb(FB, t.Fbo); Clear(t.W, t.H); }
+        public void EndTarget() { bindFb(FB, 0); }
+
+        // hedefteki kareyi pencerenin verilen bölgesine kopyalar (ölçek farkı varsa yumuşatarak büyütür)
+        public void Blit(RenderTarget t, int vx, int vy, int vw, int vh)
+        {
+            GL.glViewport(vx, vy, vw, vh);
+            glUseProgram(blitProg);
+            glActiveTexture(GL.TEXTURE0); GL.glBindTexture(GL.TEXTURE_2D, t.Tex);
+            GL.glDisable(GL.BLEND);
+            GL.glBegin(GL.QUADS);
+            GL.glTexCoord2f(0, 0); GL.glVertex2f(-1, -1);
+            GL.glTexCoord2f(1, 0); GL.glVertex2f(1, -1);
+            GL.glTexCoord2f(1, 1); GL.glVertex2f(1, 1);
+            GL.glTexCoord2f(0, 1); GL.glVertex2f(-1, 1);
+            GL.glEnd();
+            glUseProgram(prog);
+        }
+
+        // ---- ekran dışı çizim (önizleme): FBO + geri okuma ----
+        public bool BeginOffscreen(int w, int h)
+        {
+            MakeCurrent();
+            if (!LoadFbo()) throw new Exception("framebuffer object");
             if (fbo == 0 || w != fboW || h != fboH)
             {
                 if (fbo != 0) { delFb(1, new[] { fbo }); GL.glDeleteTextures(1, new[] { fboTex }); }
@@ -682,7 +785,7 @@ void main() {
         {
             GL.glPixelStorei(0x0D05, 4); // PACK_ALIGNMENT
             GL.glReadPixels(0, 0, fboW, fboH, GL.BGRA, GL.UNSIGNED_BYTE, dest);
-            bindFb(0x8D40, 0);
+            bindFb(FB, 0);
             glUniform1f(U("flipY"), 1f);
         }
 

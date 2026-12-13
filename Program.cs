@@ -11,13 +11,15 @@ using System.Windows.Forms;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: System.Reflection.AssemblyTitle("Atmos Wallpaper")]
 [assembly: System.Reflection.AssemblyProduct("Atmos Wallpaper")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 
 namespace Wallpaper3D
 {
     static class Program
     {
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+
         [STAThread]
         static int Main(string[] args)
         {
@@ -147,6 +149,73 @@ namespace Wallpaper3D
                 }
                 return 0;
             }
+            // --live-test <foto> <derinlik> <çıktı.png> <seçenekler>: canlı duvar kağıdı çizimini masaüstü yerine kenarlıksız bir
+            // pencerede, sahte monitörlerle sınar (tek ekranda çok monitör). Seçenekler: screens=x:y:w:h;x:y:w:h  sec=  kb=  cam=
+            // cover= (örtülü monitör biti)  q= (auto, high, balanced, low)  level= (otomatik düzeyin başlangıcı)  mon= (görsel yalnızca bu monitöre)
+            if (args.Length >= 5 && args[0] == "--live-test")
+            {
+                var rects = new List<Rectangle> { new Rectangle(100, 100, 960, 540) };
+                var fx = new FxSettings { Camera = 2 };
+                double sec = 3; int cover = 0, mon = -1; string q = "auto"; bool desktop = false;
+                foreach (var part in args[4].Split(','))
+                {
+                    var kv = part.Split('=');
+                    string v = kv.Length > 1 ? kv[1] : "";
+                    switch (kv[0])
+                    {
+                        case "screens":
+                            rects.Clear();
+                            foreach (var r in v.Split(';')) { var n = Array.ConvertAll(r.Split(':'), int.Parse); rects.Add(new Rectangle(n[0], n[1], n[2], n[3])); }
+                            break;
+                        case "sec": sec = double.Parse(v, CultureInfo.InvariantCulture); break;
+                        case "kb": fx.KenBurns = int.Parse(v); break;
+                        case "cam": fx.Camera = int.Parse(v); break;
+                        case "cover": cover = int.Parse(v); break;
+                        case "mon": mon = int.Parse(v); break;
+                        case "q": q = v; break;
+                        case "level": LiveWallpaper.AutoLevel = int.Parse(v); break;
+                        case "desktop": desktop = v != "0"; break;   // gerçek masaüstüne, gerçek monitörlerle bağlan (birkaç saniyeliğine)
+                    }
+                }
+                if (desktop)
+                {
+                    var dl = new LiveWallpaper { PauseOnBattery = false, PauseOnFullscreen = false, Fx = fx, QualityMode = q };
+                    dl.Start();
+                    var vs = SystemInformation.VirtualScreen;
+                    dl.SetImage(mon, Images.LoadCover(args[1], vs.Width, vs.Height), new Bitmap(args[2]), 0.6f, 0.5f);
+                    var dsw = System.Diagnostics.Stopwatch.StartNew();
+                    while (dsw.Elapsed.TotalSeconds < sec && dl.IsRunning) System.Threading.Thread.Sleep(15);
+                    using (var bmp = new Bitmap(vs.Width, vs.Height))
+                    {
+                        using (var g = Graphics.FromImage(bmp)) { var hdc = g.GetHdc(); PrintWindow(dl.HostHandle, hdc, 2); g.ReleaseHdc(hdc); }
+                        bmp.Save(args[3], System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    File.WriteAllText(args[3] + ".txt", dl.Stats + " mode=" + dl.AttachMode + " quality=" + dl.Quality + " error=" + (dl.LastError ?? "-") + " placement=" + (dl.CheckPlacement() ?? "ok"));
+                    dl.Stop();
+                    return 0;
+                }
+                LiveWallpaper.TestScreens = rects.ToArray();
+                var union = rects[0];
+                foreach (var r in rects) union = Rectangle.Union(union, r);
+                var f = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = union, TopMost = true, BackColor = Color.Magenta };
+                f.Show();
+                Application.DoEvents();
+                var lw = new LiveWallpaper { TestParent = f.Handle, PauseOnBattery = false, PauseOnFullscreen = false, Fx = fx, QualityMode = q, TestCoverMask = cover, CaptionPos = 0 };
+                lw.Start();
+                lw.SetImage(mon, Images.LoadCover(args[1], union.Width, union.Height), new Bitmap(args[2]), 0.6f, 0.5f,
+                    args.Length >= 7 ? new Bitmap(args[5]) : null, args.Length >= 7 ? new Bitmap(args[6]) : null);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (sw.Elapsed.TotalSeconds < sec && lw.IsRunning) { Application.DoEvents(); System.Threading.Thread.Sleep(15); }
+                using (var bmp = new Bitmap(union.Width, union.Height))
+                {
+                    using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(union.Location, Point.Empty, union.Size);
+                    bmp.Save(args[3], System.Drawing.Imaging.ImageFormat.Png);
+                }
+                File.WriteAllText(args[3] + ".txt", lw.Stats + " quality=" + lw.Quality + " error=" + (lw.LastError ?? "-") + " placement=" + (lw.CheckPlacement() ?? "ok"));
+                lw.Stop();
+                f.Close();
+                return 0;
+            }
             // --bench <foto> <derinlik> <çıktı>: 1920x1080 ekran dışı çizimde mod başına ortalama kare süresi (glFinish ile)
             if (args.Length >= 4 && args[0] == "--bench")
             {
@@ -190,6 +259,7 @@ namespace Wallpaper3D
                     else if (a.StartsWith("fetch:")) t.TestFetch(a.Substring(6));
                     else if (a.StartsWith("watch:")) t.TestWatch(a.Substring(6));
                     else if (a == "onboarding") t.TestOnboarding();
+                    else if (a == "fit") t.TestFit();
                     else if (a.StartsWith("select:")) t.TestSelect(a.Substring(7));
                     else if (a.StartsWith("mouse=")) { var p = a.Substring(6).Split(','); t.TestMouse(float.Parse(p[0], CultureInfo.InvariantCulture), float.Parse(p[1], CultureInfo.InvariantCulture)); }
                     else if (a.StartsWith("caption=")) t.TestCaption(int.Parse(a.Substring(8)));

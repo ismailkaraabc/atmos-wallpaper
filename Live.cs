@@ -50,7 +50,7 @@ namespace Wallpaper3D
         public volatile bool Invert, ShowDepth;
         public volatile bool PauseOnBattery = true, PauseOnFullscreen = true;
         public volatile int FpsCap;                  // 0 otomatik (hareket 60, ortam 30), 30, 60
-        public volatile string QualityMode = "auto"; // auto, high, balanced
+        public volatile string QualityMode = "auto"; // auto, high, balanced, low
         public DateTime PauseUntil = DateTime.MinValue;
         public volatile string PauseReason;           // null: çalışıyor; "full", "battery", "user"
         public volatile float AvgFrameMs;
@@ -61,6 +61,7 @@ namespace Wallpaper3D
         public bool IsRunning { get { return running; } }
         public string Layout { get; private set; }
 
+        public IntPtr HostHandle { get { var h = host; return h == null ? IntPtr.Zero : h.Handle; } }
         public bool HostAlive { get { var h = host; return h != null && h.Handle != IntPtr.Zero && W32.IsWindow(h.Handle); } }
 
         public IntPtr TestParent { get; set; }   // yalnızca testler: masaüstü yerine verilen pencereye bağlan
@@ -79,6 +80,24 @@ namespace Wallpaper3D
             if (!W32.IsWindowVisible(h.Handle)) return "host hidden";
             IntPtr parent = GetParent(h.Handle);
             if (parent != parentHandle || !W32.IsWindow(parent)) return "parent changed";
+            if (TestParent == IntPtr.Zero)
+            {
+                // ekran olayı kaçmış olabilir (ör. takma biriminde): sanal ekran başlangıçtakinden farklıysa yeniden kurulmalı
+                Rectangle nowVirt;
+                ReadMonitors(out nowVirt);
+                if (nowVirt != virtRect) return "virtual screen changed " + virtRect + " -> " + nowVirt;
+                // pencere kurulduğu yerde mi? (Explorer masaüstünü yeniden düzenlerken çocuk pencereleri kaydırabilir)
+                W32.RECT r;
+                if (W32.GetWindowRect(h.Handle, out r) && (r.Left != createdRect.Left || r.Top != createdRect.Top || r.Right != createdRect.Right || r.Bottom != createdRect.Bottom))
+                {
+                    var pt = new W32.POINT { X = virtRect.X, Y = virtRect.Y };
+                    W32.MapWindowPoints(IntPtr.Zero, parent, ref pt, 1);
+                    W32.SetWindowPos(h.Handle, IntPtr.Zero, pt.X, pt.Y, virtRect.Width, virtRect.Height, W32.SWP_NOACTIVATE | 0x4 /*NOZORDER*/);
+                    h.NeedsRedraw = true;
+                    Store.Log("live: window moved (" + r.Left + "," + r.Top + " " + (r.Right - r.Left) + "x" + (r.Bottom - r.Top) + ") -> restored");
+                    W32.GetWindowRect(h.Handle, out createdRect);   // geri alınamıyorsa her denetimde yeniden denenmesin
+                }
+            }
             if (AttachMode == "progman")
             {
                 IntPtr pm = W32.FindWindow("Progman", null);
@@ -111,20 +130,70 @@ namespace Wallpaper3D
             return W32.IsWindowVisible(parent) ? null : "workerw hidden";
         }
 
+        // yalnızca testler: gerçek ekranlar yerine bu dikdörtgenler monitör sayılır (tek ekranda çok monitör sınaması)
+        public static Rectangle[] TestScreens;
+        public volatile int TestCoverMask;           // yalnızca testler: bit n = n. monitör örtülü sayılsın
+
+        static List<Mon> ReadMonitors(out Rectangle virt)
+        {
+            var list = new List<Mon>();
+            if (TestScreens != null)
+            {
+                virt = Rectangle.Empty;
+                foreach (var r in TestScreens) { list.Add(new Mon { Bounds = r, Work = r }); virt = virt.IsEmpty ? r : Rectangle.Union(virt, r); }
+                return list;
+            }
+            foreach (var s in Screen.AllScreens) list.Add(new Mon { Bounds = s.Bounds, Work = s.WorkingArea, Primary = s.Primary });
+            virt = SystemInformation.VirtualScreen;
+            // sanal ekran her monitörü içermeli (ekran olayları sırasında iki bilgi bir an tutarsız olabilir)
+            foreach (var m in list) virt = Rectangle.Union(virt, m.Bounds);
+            return list;
+        }
+
         // monitör düzeninin imzası: yalnızca gerçekten değiştiğinde yeniden başlatmak için
         public static string LayoutSignature()
         {
+            Rectangle virt;
             var sb = new System.Text.StringBuilder();
-            foreach (var s in Screen.AllScreens) sb.Append(s.Bounds.ToString()).Append(";");
+            foreach (var m in ReadMonitors(out virt)) sb.Append(m.Bounds.ToString()).Append(";");
             return sb.ToString();
         }
+
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref W32.RECT r, uint flags);
+        [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr mon, int type, out uint x, out uint y);
+
+        // günlük için: her monitörün yeri, ölçeği ve çalışma alanı
+        static string Describe(List<Mon> mons)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var m in mons)
+            {
+                int scale = 0;
+                try
+                {
+                    var r = new W32.RECT { Left = m.Bounds.Left, Top = m.Bounds.Top, Right = m.Bounds.Right, Bottom = m.Bounds.Bottom };
+                    uint dx, dy;
+                    if (GetDpiForMonitor(MonitorFromRect(ref r, 2), 0, out dx, out dy) == 0) scale = (int)Math.Round(dx * 100.0 / 96);
+                }
+                catch { }
+                sb.AppendFormat("[{0},{1} {2}x{3}{4}{5}] ", m.Bounds.Left, m.Bounds.Top, m.Bounds.Width, m.Bounds.Height, scale > 0 ? " %" + scale : "", m.Primary ? " primary" : "");
+            }
+            return sb.ToString().Trim();
+        }
+
+        List<Mon> startMons;
+        Rectangle virtRect;
+        W32.RECT createdRect;
 
         // UI iş parçacığından çağrılır.
         public void Start()
         {
             if (running) return;
+            // monitörler ve sanal ekran bir kez, aynı anda okunur: pencere de çizim de bu tek görüntüye göre kurulur
+            Rectangle virt;
+            startMons = ReadMonitors(out virt);
+            virtRect = virt;
             Layout = LayoutSignature();
-            var virt = SystemInformation.VirtualScreen;
             string mode = "workerw";
             IntPtr parent = TestParent != IntPtr.Zero ? TestParent : FindDesktopParent(out mode);
             if (parent == IntPtr.Zero) throw new Exception("desktop window not found");
@@ -174,11 +243,12 @@ namespace Wallpaper3D
             if (createError != null) { winThread = null; throw createError; }
             host = created;
 
+            W32.GetWindowRect(host.Handle, out createdRect);
             running = true;
             LastError = null;
             thread = new Thread(RenderLoop) { IsBackground = true, Name = "Atmos render" };
             thread.Start();
-            Store.Log("live start: " + mode + " " + Layout);
+            Store.Log("live start: " + mode + " " + Describe(startMons) + " window " + createdRect.Left + "," + createdRect.Top + " " + (createdRect.Right - createdRect.Left) + "x" + (createdRect.Bottom - createdRect.Top));
         }
 
         public void Stop()
@@ -225,7 +295,7 @@ namespace Wallpaper3D
         }
 
         // yazının tasarlanacağı yükseklik: en yüksek monitör
-        public static int CaptionRefHeight() { int h = 0; foreach (var s in Screen.AllScreens) h = Math.Max(h, s.Bounds.Height); return Math.Max(480, h); }
+        public static int CaptionRefHeight() { Rectangle v; int h = 0; foreach (var m in ReadMonitors(out v)) h = Math.Max(h, m.Bounds.Height); return Math.Max(480, h); }
 
         static void DisposeP(Pending p)
         {
@@ -307,11 +377,22 @@ namespace Wallpaper3D
         class Mon
         {
             public Rectangle Bounds, Work;
+            public bool Primary;
             public float X, Y;
             public GLImage Cur, Prev;
             public double FadeStart = -10;
             public bool Covered;
+            public bool Dirty = true;          // bu monitörün karesi yeniden hesaplanmalı
+            public RenderTarget Target;        // son kare (önbellek)
+            public int Frames;                 // kaç kez yeniden hesaplandı (test / tanılama)
         }
+
+        // Çizim düzeyi: 1 yüksek, 0 dengeli, -1 düşük (karenin %75'i hesaplanıp büyütülür), -2 en düşük (%55).
+        // Otomatik kipte ölçülen kare süresine göre iner/çıkar; süreç boyunca hatırlanır (yeniden bağlanınca baştan ölçülmez).
+        static int autoLevel = 1;
+        public static int AutoLevel { get { return autoLevel; } set { autoLevel = Math.Max(-2, Math.Min(1, value)); } }
+        static float ScaleOf(int level) { return level == -1 ? 0.75f : level <= -2 ? 0.55f : 1f; }
+        public volatile string Stats = "";     // test / tanılama
 
         // ---- örtülme: tüm üst düzey pencereler içinde monitörün çalışma alanını tamamen kaplayan var mı ----
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
@@ -371,22 +452,26 @@ namespace Wallpaper3D
         void RenderLoop()
         {
             GLView view = null;
-            var mons = new List<Mon>();
+            var mons = startMons;
+            var virt = virtRect;
             var all = new HashSet<GLImage>();
             try
             {
                 view = new GLView(host.Handle);
-                var virt = SystemInformation.VirtualScreen;
-                foreach (var s in Screen.AllScreens) mons.Add(new Mon { Bounds = s.Bounds, Work = s.WorkingArea });
+                // monitör başına önbellek: yalnızca değişen monitör yeniden hesaplanır (ekran kartı desteklemiyorsa doğrudan çizilir)
+                bool cache = view.TargetsAvailable();
+                Store.Log("live gl: " + view.Info() + (cache ? "" : " (direct drawing)"));
 
                 var clock = Stopwatch.StartNew();
-                double last = 0, lastFrame = -1, lastCover = -1, lastPower = -1;
+                double last = 0, lastFrame = -1, lastCover = -1, lastPower = -1, lastLevelChange = 0;
                 const double FadeSec = 1.2;
                 var frame = new RenderFrame();
-                int measured = 0; double measureSum = 0; int frameNo = 0;
+                int measured = 0; var samples = new double[3]; int frameNo = 0;
                 bool onBattery = false, imagesChanged = false;
                 var newImages = new List<Pending>();
                 var newParams = new List<KeyValuePair<int, float[]>>();
+                FxSettings lastFx = null; bool lastShowDepth = false, lastInvert = false; int lastCap = -1, lastLevel = int.MinValue;
+                bool wasPaused = false;
 
                 while (running)
                 {
@@ -408,10 +493,12 @@ namespace Wallpaper3D
                             all.Add(img);
                             for (int i = 0; i < mons.Count; i++)
                             {
-                                if (p.Monitor != -1 && p.Monitor != i) continue;
+                                // görsel tek bir monitör için gelse de henüz görseli olmayan monitör siyah kalmaz, aynı görseli alır
+                                if (p.Monitor != -1 && p.Monitor != i && (mons[i].Cur != null || p.Monitor >= mons.Count)) continue;
                                 mons[i].Prev = mons[i].Cur;
                                 mons[i].Cur = img;
                                 mons[i].FadeStart = now;
+                                mons[i].Dirty = true;
                             }
                         }
                         finally { DisposeP(p); }
@@ -421,18 +508,42 @@ namespace Wallpaper3D
                     foreach (var kv in newParams)
                         for (int i = 0; i < mons.Count; i++)
                             if ((kv.Key == -1 || kv.Key == i) && mons[i].Cur != null)
-                            { mons[i].Cur.Strength = kv.Value[0]; mons[i].Cur.Focus = kv.Value[1]; }
+                            { mons[i].Cur.Strength = kv.Value[0]; mons[i].Cur.Focus = kv.Value[1]; mons[i].Dirty = true; }
                     newParams.Clear();
 
                     float dt = (float)Math.Min(0.1, now - last);
                     last = now;
                     var fx = Fx;
-                    if (PauseOnFullscreen && now - lastCover > 0.5) { lastCover = now; UpdateCovered(mons, host.Handle); }
+                    if (PauseOnFullscreen && now - lastCover > 0.5)
+                    {
+                        lastCover = now;
+                        var was = new bool[mons.Count];
+                        for (int i = 0; i < mons.Count; i++) was[i] = mons[i].Covered;
+                        UpdateCovered(mons, host.Handle);
+                        // örtüsü kalkan monitör hemen güncel kareyi alsın
+                        for (int i = 0; i < mons.Count; i++) if (was[i] && !mons[i].Covered) mons[i].Dirty = true;
+                    }
                     if (!PauseOnFullscreen) foreach (var m in mons) m.Covered = false;
+                    int coverMask = TestCoverMask;
+                    if (coverMask != 0) for (int i = 0; i < mons.Count; i++) mons[i].Covered = (coverMask >> i & 1) != 0;
                     // güç durumu saniyede bir sorulur (her döngüde sormak boşuna sistem çağrısı)
                     if (now - lastPower > 1.0) { lastPower = now; onBattery = OnBattery(); }
                     bool battery = PauseOnBattery && onBattery;
                     bool userPaused = DateTime.Now < PauseUntil;
+
+                    // çizim düzeyi (bkz. ScaleOf) ve tüm monitörleri etkileyen değişiklikler
+                    string qm = QualityMode;
+                    int level = qm == "low" ? -1 : qm == "balanced" ? 0 : qm == "high" ? 1 : autoLevel;
+                    Quality = level;
+                    float scale = cache ? ScaleOf(level) : 1f;
+                    int cap = CaptionPos; bool showDepth = ShowDepth, invert = Invert;
+                    bool paused = battery || userPaused;
+                    if (host.NeedsRedraw || !ReferenceEquals(fx, lastFx) || showDepth != lastShowDepth || invert != lastInvert || cap != lastCap || level != lastLevel || paused != wasPaused)
+                    {
+                        host.NeedsRedraw = false;
+                        lastFx = fx; lastShowDepth = showDepth; lastInvert = invert; lastCap = cap; lastLevel = level; wasPaused = paused;
+                        foreach (var m in mons) m.Dirty = true;
+                    }
 
                     W32.POINT c;
                     W32.GetCursorPos(out c);
@@ -442,75 +553,116 @@ namespace Wallpaper3D
                     bool followMouse = fx.Camera == 1 || fx.Camera == 3;
                     foreach (var m in mons)
                     {
-                        if (m.Prev != null && now - m.FadeStart < FadeSec) fading = true;
+                        // geçiş sürerken ve bittikten sonraki ilk karede (eski görsel bırakılır) monitör yeniden çizilir
+                        if (m.Prev != null) { m.Dirty = true; if (now - m.FadeStart < FadeSec) fading = true; }
                         if (m.Covered) continue;
                         anyVisible = true;
-                        if (battery || userPaused || !followMouse) continue;
+                        if (paused || !followMouse) continue;
                         float tx = (c.X - (m.Bounds.Left + m.Bounds.Width / 2f)) / (m.Bounds.Width / 2f);
                         float ty = (c.Y - (m.Bounds.Top + m.Bounds.Height / 2f)) / (m.Bounds.Height / 2f);
                         tx = Math.Max(-1, Math.Min(1, tx));
                         ty = Math.Max(-1, Math.Min(1, ty));
-                        if (Invert) { tx = -tx; ty = -ty; }
+                        if (invert) { tx = -tx; ty = -ty; }
                         float nx = m.X + (tx - m.X) * a, ny = m.Y + (ty - m.Y) * a;
-                        if (Math.Abs(nx - m.X) > 0.0004f || Math.Abs(ny - m.Y) > 0.0004f) moving = true;
+                        if (Math.Abs(nx - m.X) > 0.0004f || Math.Abs(ny - m.Y) > 0.0004f) { moving = true; m.Dirty = true; }
                         m.X = nx; m.Y = ny;
                     }
 
-
                     PauseReason = !anyVisible ? "full" : battery ? "battery" : userPaused ? "user" : null;
-                    bool animate = fx.Animated && anyVisible && !battery && !userPaused;
-                    bool dirty = moving || fading || host.NeedsRedraw || animate;
-                    int fps = FpsCap > 0 ? FpsCap : (moving || fading ? 60 : 30);
+                    bool animate = fx.Animated && anyVisible && !paused;
+                    // kendiliğinden hareket (Ken Burns, süzülme) yalnızca görünen monitörlerde sürer
+                    if (animate) foreach (var m in mons) if (!m.Covered) m.Dirty = true;
+                    bool dirty = false;
+                    foreach (var m in mons) if (m.Dirty) dirty = true;
+                    // zayıf ekran kartı en düşük düzeyde bile yetişemiyorsa 60 kare zorlanmaz
+                    bool slow = level <= -2 && AvgFrameMs > 13;
+                    int fps = FpsCap > 0 ? FpsCap : (moving || fading) && !slow ? 60 : 30;
                     double minInterval = 1.0 / Math.Max(10, fps);
 
                     if (dirty && (now - lastFrame) >= minInterval * 0.95)
                     {
                         lastFrame = now;
-                        host.NeedsRedraw = false;
-                        bool measure = (++frameNo % 30) == 0;
+                        bool measure = (++frameNo % 10) == 0;
                         var t0 = clock.Elapsed.TotalMilliseconds;
                         view.MakeCurrent();
-                        view.Clear(virt.Width, virt.Height);
                         frame.Fx = fx;
                         frame.Time = now;
-                        frame.ShowDepth = ShowDepth;
-                        frame.Quality = QualityMode == "balanced" ? 0 : QualityMode == "high" ? 1 : Quality;
+                        frame.ShowDepth = showDepth;
+                        frame.Quality = level >= 1 ? 1 : 0;
+                        frame.CapPos = cap;
+                        long drawnPx = 0, visiblePx = 0;
+                        if (!cache) view.Clear(virt.Width, virt.Height);
                         foreach (var m in mons)
                         {
-                            int vx = m.Bounds.Left - virt.Left;
-                            int vy = virt.Bottom - m.Bounds.Bottom;
+                            long px = (long)m.Bounds.Width * m.Bounds.Height;
+                            if (!m.Covered) visiblePx += px;
+                            if (cache && !m.Dirty && m.Target != null) continue;
+                            int vx = m.Bounds.Left - virt.Left, vy = virt.Bottom - m.Bounds.Bottom, vw = m.Bounds.Width, vh = m.Bounds.Height;
+                            float s = 1f;
+                            if (cache)
+                            {
+                                int tw = Math.Max(1, (int)Math.Round(vw * scale)), th = Math.Max(1, (int)Math.Round(vh * scale));
+                                if (m.Target == null || m.Target.W != tw || m.Target.H != th) { view.DeleteTarget(m.Target); m.Target = view.CreateTarget(tw, th); }
+                                view.BeginTarget(m.Target);
+                                vx = 0; vy = 0; vw = tw; vh = th; s = scale;
+                            }
                             frame.MX = m.X; frame.MY = m.Y;
-                            frame.CapPos = CaptionPos;
-                            frame.CapInsetTop = m.Work.Top - m.Bounds.Top;
-                            frame.CapInsetBottom = m.Bounds.Bottom - m.Work.Bottom;
+                            frame.CapInsetTop = (m.Work.Top - m.Bounds.Top) * s;
+                            frame.CapInsetBottom = (m.Bounds.Bottom - m.Work.Bottom) * s;
                             double fade = (now - m.FadeStart) / FadeSec;
                             bool mf = m.Prev != null && fade < 1.0;
                             if (mf)
                             {
                                 frame.Alpha = 1f;
-                                view.Draw(m.Prev, vx, vy, m.Bounds.Width, m.Bounds.Height, frame);
+                                view.Draw(m.Prev, vx, vy, vw, vh, frame);
                             }
                             frame.Alpha = mf ? (float)(0.5 - 0.5 * Math.Cos(Math.PI * fade)) : 1f;
-                            view.Draw(m.Cur, vx, vy, m.Bounds.Width, m.Bounds.Height, frame);
+                            view.Draw(m.Cur, vx, vy, vw, vh, frame);
                             if (!mf && m.Prev != null) { m.Prev = null; imagesChanged = true; }
+                            m.Dirty = false; m.Frames++;
+                            if (!m.Covered) drawnPx += px;
                         }
-                        if (measure)
+                        if (cache)
                         {
-                            // kare süresi ölçümü (dikey eşitleme beklemesi hariç); zayıf ekran kartında kaliteyi düşür
+                            view.EndTarget();
+                            view.Clear(virt.Width, virt.Height);
+                            foreach (var m in mons)
+                                if (m.Target != null) view.Blit(m.Target, m.Bounds.Left - virt.Left, virt.Bottom - m.Bounds.Bottom, m.Bounds.Width, m.Bounds.Height);
+                        }
+                        if (measure && drawnPx > 0)
+                        {
+                            // kare süresi ölçümü (dikey eşitleme beklemesi hariç), görünen tüm monitörler çizilseydi alacağı süreye çevrilir;
+                            // zayıf ekran kartında düzey iner (önce örnek sayısı, sonra hesaplanan çözünürlük)
                             GL.glFinish();
-                            measureSum += clock.Elapsed.TotalMilliseconds - t0; measured++;
-                            if (measured >= 4)
+                            samples[measured++] = (clock.Elapsed.TotalMilliseconds - t0) * visiblePx / drawnPx;
+                            if (measured >= 3)
                             {
-                                AvgFrameMs = (float)(measureSum / measured);
+                                // ortanca: tek seferlik takılma (ör. yeni görselin dokusu ilk kez kullanılırken) düzeyi düşürmesin
+                                Array.Sort(samples);
+                                AvgFrameMs = (float)samples[1];
                                 if (QualityMode == "auto")
                                 {
-                                    if (Quality == 1 && AvgFrameMs > 13) { Quality = 0; Store.Log("render quality -> balanced (" + AvgFrameMs.ToString("0.0") + " ms)"); }
-                                    else if (Quality == 0 && AvgFrameMs < 4) Quality = 1;
+                                    if (AvgFrameMs > 13 && autoLevel > (cache ? -2 : 0))
+                                    {
+                                        autoLevel--; lastLevelChange = now;
+                                        Store.Log("render level -> " + autoLevel + " (" + AvgFrameMs.ToString("0.0") + " ms)");
+                                    }
+                                    else if (autoLevel < 1 && now - lastLevelChange > 20 && AvgFrameMs < (autoLevel == 0 ? 4 : 5))
+                                    {
+                                        autoLevel++; lastLevelChange = now;
+                                        Store.Log("render level -> " + autoLevel + " (" + AvgFrameMs.ToString("0.0") + " ms)");
+                                    }
                                 }
-                                measured = 0; measureSum = 0;
+                                measured = 0;
                             }
                         }
                         view.Swap();
+                        if ((frameNo & 15) == 0 || TestScreens != null)
+                        {
+                            var sb = new System.Text.StringBuilder("frames=" + frameNo + " level=" + level + " ms=" + AvgFrameMs.ToString("0.0") + " cache=" + cache);
+                            for (int i = 0; i < mons.Count; i++) sb.Append(" mon" + i + "=" + mons[i].Frames);
+                            Stats = sb.ToString();
+                        }
 
                         // artık hiçbir monitörde görünmeyen dokuları bırak (yalnızca yeni görsel geldiğinde ya da geçiş bittiğinde)
                         if (imagesChanged)
@@ -521,7 +673,7 @@ namespace Wallpaper3D
                             all.RemoveWhere(img => { if (used.Contains(img)) return false; view.DeleteImage(img); return true; });
                         }
                     }
-                    else if (PauseReason != null) Thread.Sleep(120);   // duraklatılmışken (tam ekran, pil, kullanıcı) seyrek uyan
+                    else if (PauseReason != null) Thread.Sleep(dirty ? 20 : 120);   // duraklatılmışken (tam ekran, pil, kullanıcı) seyrek uyan
                     else if (dirty)
                     {
                         // sıradaki kareye kadar uyu (eskiden 2 ms'de bir boşuna uyanıyordu)
@@ -541,7 +693,7 @@ namespace Wallpaper3D
             {
                 if (view != null)
                 {
-                    try { foreach (var img in all) view.DeleteImage(img); } catch { }
+                    try { foreach (var m in mons) view.DeleteTarget(m.Target); foreach (var img in all) view.DeleteImage(img); } catch { }
                     view.Dispose();
                 }
             }

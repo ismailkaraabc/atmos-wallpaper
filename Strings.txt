@@ -98,6 +98,7 @@ fps.0¦Auto¦Otomatik¦Auto¦Auto¦Auto¦Auto¦Auto¦Авто¦自動¦自动¦�
 q.auto¦Auto¦Otomatik¦Auto¦Auto¦Auto¦Auto¦Auto¦Авто¦自動¦自动¦자동¦Auto
 q.high¦High¦Yüksek¦Hoch¦Alta¦Élevée¦Alta¦Alta¦Высокое¦高¦高¦높음¦Wysoka
 q.balanced¦Balanced¦Dengeli¦Ausgewogen¦Equilibrada¦Équilibrée¦Equilibrada¦Bilanciata¦Сбалансир.¦バランス¦均衡¦균형¦Zrównoważona
+q.low¦Low¦Düşük¦Niedrig¦Baja¦Basse¦Baixa¦Bassa¦Низкое¦低¦低¦낮음¦Niska
 lic¦License: {0}¦Lisans: {0}¦Lizenz: {0}¦Licencia: {0}¦Licence : {0}¦Licença: {0}¦Licenza: {0}¦Лицензия: {0}¦ライセンス: {0}¦许可：{0}¦라이선스: {0}¦Licencja: {0}
 t.applied¦Wallpaper set: {0}¦Duvar kağıdı yapıldı: {0}¦Hintergrund gesetzt: {0}¦Fondo aplicado: {0}¦Fond appliqué : {0}¦Fundo aplicado: {0}¦Sfondo impostato: {0}¦Обои установлены: {0}¦壁紙に設定: {0}¦已设为壁纸：{0}¦배경화면 설정: {0}¦Ustawiono tapetę: {0}
 t.queued¦Splitting into depth layers — it will be applied when ready¦Derinlik katmanlarına ayrılıyor — hazır olunca uygulanacak¦Wird in Tiefenebenen zerlegt — wird danach übernommen¦Separando en capas — se aplicará al terminar¦Découpage en couches — sera appliqué une fois prêt¦Separando em camadas — será aplicado quando pronto¦Divisione in livelli — verrà applicato appena pronto¦Разделение на слои — будет применено, когда будет готово¦奥行きレイヤーに分割中 — 完了後に適用します¦正在分层——完成后自动应用¦깊이 레이어로 나누는 중 — 준비되면 적용됩니다¦Dzielenie na warstwy — zostanie zastosowane po zakończeniu

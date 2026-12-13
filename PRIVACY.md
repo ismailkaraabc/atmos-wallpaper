@@ -1,6 +1,6 @@
 # Privacy / Gizlilik
 
-Last updated: 13 December 2026 · Atmos Wallpaper 1.0
+Last updated: 13 December 2026 · Atmos Wallpaper 1.1
 
 ## English
 

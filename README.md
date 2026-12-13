@@ -41,7 +41,7 @@ The models run through ONNX Runtime in a child process of `Atmos.exe`. Nothing i
 
 ## Install
 
-Download `AtmosSetup-1.0.exe` from [Releases](https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest) and run it. It installs per user (no administrator rights) into `%LOCALAPPDATA%\Programs\Atmos` and adds an uninstaller. A portable zip is there too.
+Download `AtmosSetup-1.1.exe` from [Releases](https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest) and run it. It installs per user (no administrator rights) into `%LOCALAPPDATA%\Programs\Atmos` and adds an uninstaller. A portable zip is there too.
 
 The download is about 340 MB because it carries the three AI models. The files are not code-signed, so Windows SmartScreen may warn on first run ("More info" then "Run anyway"). SHA-256 sums are listed on the release page.
 
@@ -112,7 +112,7 @@ Windows için canlı derinlik duvar kâğıtları. Atmos durağan bir görseli b
 
 ### Kurulum
 
-[Releases](https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest) sayfasından `AtmosSetup-1.0.exe` dosyasını indirip çalıştır. Yönetici izni istemez, `%LOCALAPPDATA%\Programs\Atmos` klasörüne kurulur. Taşınabilir zip de aynı sayfada.
+[Releases](https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest) sayfasından `AtmosSetup-1.1.exe` dosyasını indirip çalıştır. Yönetici izni istemez, `%LOCALAPPDATA%\Programs\Atmos` klasörüne kurulur. Taşınabilir zip de aynı sayfada.
 
 İndirme yaklaşık 340 MB, çünkü üç yapay zekâ modeli içinde geliyor. Dosyalar imzalı değil, bu yüzden Windows SmartScreen ilk açılışta uyarabilir ("Ek bilgi", sonra "Yine de çalıştır"). SHA-256 özetleri sürüm sayfasında yazıyor.
 

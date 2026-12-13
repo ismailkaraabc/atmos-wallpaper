@@ -20,8 +20,8 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Atmos Wallpaper")]
 [assembly: AssemblyCompany("yavruetre")]
 [assembly: AssemblyCopyright("© 2026 yavruetre")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace AtmosSetup
 {
@@ -34,7 +34,7 @@ namespace AtmosSetup
     static class Program
     {
         public const string AppName = "Atmos Wallpaper";
-        public const string Version = "1.0";
+        public const string Version = "1.1";
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AtmosWallpaper";
         public const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 

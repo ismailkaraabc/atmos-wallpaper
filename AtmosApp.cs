@@ -94,7 +94,7 @@ namespace Wallpaper3D
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         static readonly string[] ImageExt = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff" };
-        public static readonly string Version = "1.0";
+        public static readonly string Version = "1.1";
         public const string SiteUrl = "https://yavruetre.com/proje/atmos/";
         public const string RepoUrl = "https://github.com/ismailkaraabc/atmos-wallpaper";
         // sürüm denetimi: depodaki version.json (yalnızca sürüm numarası okunur)
@@ -149,6 +149,7 @@ namespace Wallpaper3D
             this.demo = demo;
             Loc.Load();
             cfg = Store.Load();
+            LiveWallpaper.AutoLevel = cfg.AutoLevel;
             Loc.Set(cfg.Language);
             items = cfg.Items;
             foreach (var it in items) if (it.AddedTicks == 0) it.AddedTicks = DateTime.Now.Ticks;
@@ -222,7 +223,7 @@ namespace Wallpaper3D
             statusTimer.Start();
 
             win.Closing += OnClosing;
-            win.SourceInitialized += (s, e) => ApplyChrome();
+            win.SourceInitialized += (s, e) => { ApplyChrome(); FitToScreen(); };
             win.PreviewKeyDown += OnKeyDown;
             win.PreviewKeyUp += OnKeyUp;
 
@@ -249,7 +250,6 @@ namespace Wallpaper3D
                     if (cfg.LiveOn) ResumeLive();
                     RestartRotation();
                     CheckSchedules();
-                    SeedPreviews();
                 };
                 boot.Start();
             }
@@ -270,6 +270,7 @@ namespace Wallpaper3D
             foreach (var p in PageNames) F<FrameworkElement>(p).Visibility = p == page ? Visibility.Visible : Visibility.Collapsed;
             if (page == "PageSettings") UpdateSettingsInfo();
             if (page == "PageDiscover" || page == "PageAuto") RefreshTopicTiles();
+            if (page == "PageDiscover") SeedPreviews();   // konu kapakları: açılışta değil, Keşfet ilk açıldığında
             if (page == "PageAuto") UpdateAutoUi();
             pvDirty = true;
         }
@@ -468,7 +469,7 @@ namespace Wallpaper3D
 
             Segments("SetTheme", new[] { Loc.T("theme.system"), Loc.T("theme.light"), Loc.T("theme.dark") }, new object[] { "system", "light", "dark" }, cfg.Theme, v => { cfg.Theme = (string)v; ApplyTheme(); SaveSoon(); });
             Segments("SetFps", new[] { Loc.T("fps.0"), "30", "60" }, new object[] { 0, 30, 60 }, cfg.Fps, v => { cfg.Fps = (int)v; if (live != null) live.FpsCap = cfg.Fps; SaveSoon(); });
-            Segments("SetQuality", new[] { Loc.T("q.auto"), Loc.T("q.high"), Loc.T("q.balanced") }, new object[] { "auto", "high", "balanced" }, cfg.Quality, v => { cfg.Quality = (string)v; if (live != null) live.QualityMode = cfg.Quality; SaveSoon(); });
+            Segments("SetQuality", new[] { Loc.T("q.auto"), Loc.T("q.high"), Loc.T("q.balanced"), Loc.T("q.low") }, new object[] { "auto", "high", "balanced", "low" }, cfg.Quality, v => { cfg.Quality = (string)v; if (live != null) live.QualityMode = cfg.Quality; SaveSoon(); });
             Segments("SetNotify", new[] { Loc.T("notify.all"), Loc.T("notify.important"), Loc.T("notify.off") }, new object[] { "all", "important", "off" }, cfg.NotifyLevel, v => { cfg.NotifyLevel = (string)v; SaveSoon(); });
             Segments("SetCapSize", new[] { Loc.T("size.s"), Loc.T("size.m"), Loc.T("size.l") }, new object[] { 0, 1, 2 }, cfg.CaptionSize, v => { cfg.CaptionSize = (int)v; RefreshCaptions(); });
             BuildAutoDynamic();
@@ -722,8 +723,33 @@ namespace Wallpaper3D
         {
             win.Show();
             if (win.WindowState == WindowState.Minimized) win.WindowState = WindowState.Normal;
+            FitToScreen();
             win.Activate();
             pvDirty = true;
+        }
+
+        // Pencere bulunduğu ekranın çalışma alanına sığsın ve ekran dışında kalmasın. Dizüstü ekranları %125-150 ölçekte
+        // pencerenin varsayılan boyutundan küçüktür (başlık çubuğu ve alttaki düğmeler ekran dışında kalıyordu); harici
+        // ekran çıkarılınca da pencere artık olmayan ekranda kalabilir. Ölçüler fiziksel pikseldir (monitör başına ölçekten bağımsız).
+        void FitToScreen()
+        {
+            try
+            {
+                var h = new WindowInteropHelper(win).Handle;
+                if (h == IntPtr.Zero || win.WindowState != WindowState.Normal) return;
+                W32.RECT r;
+                if (!W32.GetWindowRect(h, out r)) return;
+                var wa = WF.Screen.FromHandle(h).WorkingArea;
+                // pencerenin görünmeyen boyutlandırma kenarlığı çalışma alanının birkaç piksel dışına taşabilir
+                wa = new SD.Rectangle(wa.Left - 8, wa.Top, wa.Width + 16, wa.Height + 8);
+                int w = r.Right - r.Left, hh = r.Bottom - r.Top;
+                int nw = Math.Min(w, wa.Width), nh = Math.Min(hh, wa.Height);
+                int nx = Math.Max(wa.Left, Math.Min(r.Left, wa.Right - nw)), ny = Math.Max(wa.Top, Math.Min(r.Top, wa.Bottom - nh));
+                if (nw == w && nh == hh && nx == r.Left && ny == r.Top) return;
+                W32.SetWindowPos(h, IntPtr.Zero, nx, ny, nw, nh, W32.SWP_NOACTIVATE | 0x4 /*NOZORDER*/);
+                Store.Log("window fitted to screen: " + w + "x" + hh + " -> " + nw + "x" + nh + " at " + nx + "," + ny);
+            }
+            catch { }
         }
 
         void OnClosing(object sender, CancelEventArgs e)
@@ -1871,6 +1897,12 @@ namespace Wallpaper3D
                 ApplyItem(first, -1, false);
                 return;
             }
+            // ekran sayısı arttıysa ya da bir ekranın görseli artık yoksa (silinmiş dosya) o ekran boş kalmasın
+            int monCount = WF.Screen.AllScreens.Length;
+            while (list.Count < monCount) list.Add(null);
+            if (list.Count > monCount) list.RemoveRange(monCount, list.Count - monCount);
+            var fallback = list.First(x => x != null);
+            for (int m = 0; m < list.Count; m++) if (list[m] == null) list[m] = fallback;
             bool same = list.All(x => x == list[0]);
             if (same) ApplyItem(list[0], -1, false);
             else for (int m = 0; m < list.Count; m++) if (list[m] != null) ApplyItem(list[m], m, false);
@@ -1948,6 +1980,10 @@ namespace Wallpaper3D
                 displayTimer.Tick += (s, e) =>
                 {
                     displayTimer.Stop();
+                    if (win.IsVisible) FitToScreen();
+                    // ekran takılıp çıkarılınca çok ekrana özgü denetimler de güncellensin
+                    F<CheckBox>("AutoPerMonitor").IsEnabled = WF.Screen.AllScreens.Length > 1;
+                    UpdateDetails();
                     if (live == null || !live.IsRunning) return;
                     if (live.Layout != LiveWallpaper.LayoutSignature() || !live.HostAlive) { Store.Log("display change -> restart"); RestartLive(); }
                     else live.Redraw();
@@ -2192,7 +2228,7 @@ namespace Wallpaper3D
         void UpdatePerfInfo()
         {
             if (live == null || !live.IsRunning || live.AvgFrameMs <= 0) { F<TextBlock>("PerfInfo").Text = ""; return; }
-            F<TextBlock>("PerfInfo").Text = Loc.T("perf.info", live.AvgFrameMs.ToString("0.0"), Loc.T(live.Quality == 1 ? "q.high" : "q.balanced"));
+            F<TextBlock>("PerfInfo").Text = Loc.T("perf.info", live.AvgFrameMs.ToString("0.0"), Loc.T(live.Quality >= 1 ? "q.high" : live.Quality == 0 ? "q.balanced" : "q.low"));
         }
 
         void UpdateNightLabel()
@@ -2345,6 +2381,7 @@ namespace Wallpaper3D
             t.Start();
         }
         public void TestSize(int w, int h) { win.Width = w; win.Height = h; }
+        public void TestFit() { win.UpdateLayout(); FitToScreen(); var h = new WindowInteropHelper(win).Handle; W32.RECT r; W32.GetWindowRect(h, out r); Store.Log("test: window " + r.Left + "," + r.Top + " " + (r.Right - r.Left) + "x" + (r.Bottom - r.Top) + " work " + WF.Screen.FromHandle(h).WorkingArea); }
         public void TestTopic(string key) { var vm = topics.FirstOrDefault(t => t.Key == key); if (vm != null) { F<RadioButton>("NavDiscover").IsChecked = true; OpenTopic(vm); } }
         // önizlemeyi belirli bir görsel ve sabit fare konumuyla çizdirmek için
         public void TestSelect(string part)

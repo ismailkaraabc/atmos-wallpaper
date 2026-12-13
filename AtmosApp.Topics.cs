@@ -213,6 +213,9 @@ namespace Wallpaper3D
             F<TextBlock>("TopicMeta").Text = vm.Src.Provider + "  ·  " + Loc.T("lic", vm.Src.LicenseText) + " · " + Loc.T(vm.Src.NeedsCredit ? "lic.credit" : "lic.free");
             UpdateTopicStatus();
             RefreshTopicGallery();
+            // konu açılınca galeri boş kalmasın: birkaç küçük önizleme (yalnızca bu konu, yalnızca eksikse)
+            int have = items.Count(i => i.Source == vm.Key);
+            if (have < 4 && vm.Key != fetchingKey && !fetchQueue.Any(q => q.Key == vm.Key) && CanRetry(vm.Key)) EnqueueFetch(vm.Key, 4 - have, false, false, true, true);
         }
 
         void UpdateTopicStatus()
@@ -661,8 +664,9 @@ namespace Wallpaper3D
             }
         }
 
-        // İlk açılışta her konudan 2 görsel: Keşfet'te hangi konunun neye benzediği görünsün. Sessiz ve düşük öncelikli
-        // (kullanıcının istekleri öne geçer); Commons istekleri zaten aralıklandırıldığı için hız sınırına takılmaz.
+        // Keşfet ilk açıldığında her konudan 1 küçük önizleme (kapak): hangi konunun neye benzediği görünsün. Uygulama
+        // açılışında indirilmez (ilk açılışta onlarca indirme başlatıyordu). Sessiz ve düşük öncelikli (kullanıcının
+        // istekleri öne geçer); Commons istekleri zaten aralıklandırıldığı için hız sınırına takılmaz.
         // Yapay zekâ hazırlığı yapılmaz: görsel seçilince ya da uygulanınca yapılır.
         void SeedPreviews()
         {
@@ -672,8 +676,8 @@ namespace Wallpaper3D
             foreach (var src in Source.All)
             {
                 int have = items.Count(i => i.Source == src.Key);
-                if (have >= 2 || src.Key == fetchingKey || fetchQueue.Any(q => q.Key == src.Key)) continue;
-                EnqueueFetch(src.Key, 2 - have, false, false, true, true);
+                if (have >= 1 || src.Key == fetchingKey || fetchQueue.Any(q => q.Key == src.Key)) continue;
+                EnqueueFetch(src.Key, 1, false, false, true, true);
                 queued++;
             }
             Store.Log("previews: queued " + queued + " topics");
@@ -774,6 +778,8 @@ namespace Wallpaper3D
         {
             if (!demo) Prefetch();
             UpdateAutoUi();
+            // otomatik çizim düzeyi bir sonraki açılışta baştan ölçülmesin
+            if (cfg.AutoLevel != LiveWallpaper.AutoLevel) { cfg.AutoLevel = LiveWallpaper.AutoLevel; SaveSoon(); }
         }
 
         // ================= İlk açılış: ilgi alanlarını seç =================
