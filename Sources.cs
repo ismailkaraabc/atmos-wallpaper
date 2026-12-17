@@ -761,9 +761,13 @@ namespace Wallpaper3D
             Directory.CreateDirectory(previewDir ?? dir);
             var got = new List<string>();
             var list = src.List(net, want, need);       // RateLimitedException yukarı iletilir
+            // Aynı hata art arda üç kez gelirse (ör. sunucu bütün indirmelere HTTP 403 veriyor) listenin kalanı denenmez:
+            // eskiden 40 görselin hepsi tek tek deneniyor, hepsi aynı hatayla atlanıyordu.
+            string lastErr = null; int sameErr = 0;
             foreach (var im in list)
             {
                 if (got.Count >= want) break;
+                if (sameErr >= 3) { if (log != null) log("stopped: the same error three times in a row (" + lastErr + ")"); break; }
                 if (string.IsNullOrEmpty(im.Url) || string.IsNullOrEmpty(im.Id)) continue;
                 string file = FileFor(dir, im);
                 string target = previewDir == null ? file : Path.Combine(previewDir, Path.GetFileName(file));
@@ -774,7 +778,9 @@ namespace Wallpaper3D
                     if (!src.Complete(net, im)) { if (log != null) log("skipped (not a wallpaper): " + im.Title); continue; }
                     if (previewDir != null)
                     {
-                        if (!SaveThumb(net.GetImage(im.ThumbUrl), target, log)) continue;
+                        var thumb = net.GetImage(im.ThumbUrl);
+                        sameErr = 0;
+                        if (!SaveThumb(thumb, target, log)) continue;
                         WriteMeta(target, im, true);
                         got.Add(target);
                         if (log != null) log("preview: " + (im.Title ?? im.Id));
@@ -789,6 +795,7 @@ namespace Wallpaper3D
                         catch (Exception ex) { last = ex; }
                     }
                     if (data == null) throw last ?? new Exception("no data");
+                    sameErr = 0;
                     if (!SaveOptimized(data, file, need, log)) continue;
                     WriteMeta(file, im);
                     got.Add(file);
@@ -797,7 +804,13 @@ namespace Wallpaper3D
                 catch (RateLimitedException) { if (got.Count > 0) break; throw; }
                 catch (Exception ex)
                 {
-                    if (log != null) log("skipped (" + (im.Title ?? im.Id) + "): " + ex.Message);
+                    string host = "";
+                    try { host = " [" + new Uri(previewDir != null ? im.ThumbUrl : im.Url).Host + "]"; } catch { }
+                    // 404 / 410 tek tek görsellere özgüdür (silinmiş dosya), sunucunun hepsini reddettiğini göstermez: sayılmaz
+                    var hs = ex as HttpStatusException;
+                    if (hs != null && (hs.Code == 404 || hs.Code == 410)) { }
+                    else if (ex.Message == lastErr) sameErr++; else { lastErr = ex.Message; sameErr = 1; }
+                    if (log != null) log("skipped (" + (im.Title ?? im.Id) + ")" + host + ": " + ex.Message);
                 }
             }
             return got;

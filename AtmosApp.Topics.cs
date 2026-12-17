@@ -84,7 +84,7 @@ namespace Wallpaper3D
             search.TextChanged += (s, e) =>
             {
                 F<TextBlock>("TopicSearchHint").Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-                BuildTopicSections();
+                Debounce("topic search", 180, BuildTopicSections);
             };
             F<Button>("BtnTopicBack").Click += (s, e) => CloseTopic();
             F<Button>("BtnTopicFetch").Click += (s, e) => { if (curTopic != null) EnqueueFetch(curTopic.Key, 6, true, false, false, true); };
@@ -312,6 +312,8 @@ namespace Wallpaper3D
             var vm = topics.FirstOrDefault(t => t.Key == r.Key);
             if (vm != null && !fetchQueue.Any(q => q.Key == r.Key)) vm.busy = false;
             int got = 0;
+            try
+            {
             if (limited) { if (r.User) Toast(Loc.T("t.serverbusy", src.Name)); }
             else if (error != null) { if (r.User) Warn(Loc.T("t.fetchfail", src.Name)); }
             else
@@ -347,7 +349,10 @@ namespace Wallpaper3D
             UpdateTopicStatus();
             UpdateAutoUi();
             SaveSoon();
-            PumpFetch();
+            }
+            catch (Exception ex) { Store.Log("fetch done " + r.Key + ": " + ex); }
+            // sonuç işlenirken hata olsa da sıradaki indirme başlar (yoksa kuyruk kilitlenir, konular "meşgul" kalırdı)
+            finally { PumpFetch(); }
         }
 
         // ================= Önizleme -> tam boyut =================
@@ -702,7 +707,7 @@ namespace Wallpaper3D
         // seçili konulardan inmiş, henüz hiç duvar kağıdı olmamış görseller (eskiden yeniye)
         List<Item> Unseen()
         {
-            return items.Where(i => !i.Shown && !i.Preview && InAutoSelection(i) && File.Exists(i.Path)).OrderBy(i => i.AddedTicks).ToList();
+            return items.Where(i => !i.Shown && !i.Preview && InAutoSelection(i) && File.Exists(i.Path) && !depthFailed.Contains(i.Path)).OrderBy(i => i.AddedTicks).ToList();
         }
 
         int FreshNeed() { int n = WF.Screen.AllScreens.Length; return cfg.PerMonitor && n > 1 ? n : 1; }
@@ -710,6 +715,7 @@ namespace Wallpaper3D
         // sıradaki konu: karışık sırada rastgele, değilse seçim sırasıyla; son 30 dk'da sonuç vermeyenler atlanır
         bool EnqueueFreshFetch(bool apply)
         {
+            if (DepthBroken()) return false;   // inen görsel hazırlanamıyor: boşuna indirme
             var keys = cfg.AutoTopics.Where(k => Source.Find(k) != null && CanRetry(k)).ToList();
             if (keys.Count == 0) return false;
             string key = cfg.Shuffle ? keys[rnd.Next(keys.Count)] : keys[Math.Abs(cfg.AutoFetchIndex++) % keys.Count];
@@ -752,7 +758,9 @@ namespace Wallpaper3D
                 }
             }
             Store.Log("auto: new image applied, " + (unseen.Count - Math.Min(need, ready.Count)) + " more ready");
-            Prefetch();
+            // Sıradaki görselin indirilmesi hemen değil, yarım dakika sonra başlar: değişim anında (yükleme, geçiş, bu görselin
+            // katman işi) üstüne bir de indirme + derinlik + katman binmesin. Sıradaki değişime zaten saatler var.
+            PrefetchSoon();
             return true;
         }
 
@@ -760,9 +768,24 @@ namespace Wallpaper3D
         void Prefetch()
         {
             if (!FreshMode() || !cfg.AutoRotate || (demo && !testFetch)) return;
+            if (DateTime.Now < prefetchAfter) return;   // değişimden hemen sonra: bkz. PrefetchSoon
             if (Unseen().Count >= FreshNeed() || FreshFetchPending()) return;
             EnqueueFreshFetch(false);
         }
+
+        System.Windows.Threading.DispatcherTimer prefetchTimer;
+        void PrefetchSoon()
+        {
+            if (prefetchTimer == null)
+            {
+                prefetchTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+                prefetchTimer.Tick += Guard("prefetch", () => { prefetchTimer.Stop(); prefetchAfter = DateTime.MinValue; Prefetch(); });
+            }
+            prefetchAfter = DateTime.Now.AddSeconds(25);
+            prefetchTimer.Stop();
+            prefetchTimer.Start();
+        }
+        DateTime prefetchAfter;
 
         // konu seçimi / kip değişince: masaüstünde konulardan bir görsel yoksa hemen bir tane getir, sonrakini hazırla
         void SeedTopics(bool applyFirst)

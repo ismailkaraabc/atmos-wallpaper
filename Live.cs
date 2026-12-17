@@ -42,7 +42,12 @@ namespace Wallpaper3D
         volatile bool running;
         readonly object sync = new object();
 
-        class Pending { public int Monitor; public Bitmap Photo, Depth, Layer, BgDepth, Caption; public float Strength, Focus; public bool Provisional; }
+        class Pending
+        {
+            public int Monitor; public Bitmap Photo, Depth, Layer, BgDepth, Caption; public float Strength, Focus; public bool Provisional;
+            public TexSource Source;      // yüklemeye hazır hâli (SetImage'ı çağıran iş parçacığında kurulur)
+            public ImageUpload Upload;      // dokulara yükleme başladıysa
+        }
         readonly List<Pending> pending = new List<Pending>();
         readonly Dictionary<int, float[]> paramUpdates = new Dictionary<int, float[]>();
 
@@ -56,6 +61,8 @@ namespace Wallpaper3D
         public volatile float AvgFrameMs;
         public volatile int CaptionPos;              // masaüstü yazısının köşesi (0 kapalı)
         public volatile int Quality = 1;
+        public volatile bool SessionLocked;          // oturum kilitli: masaüstü görünmüyor, çizilmez
+        public volatile float Fps;                   // son saniyede çizilen kare sayısı (tanılama)
         public string AttachMode { get; private set; }
         public string LastError { get; private set; }
         public bool IsRunning { get { return running; } }
@@ -215,9 +222,12 @@ namespace Wallpaper3D
         W32.RECT createdRect;
 
         // UI iş parçacığından çağrılır.
+        bool closed;   // çizim döngüsü bitti (sync kilidi altında): artık görsel kabul edilmez
+
         public void Start()
         {
             if (running) return;
+            lock (sync) closed = false;
             // monitörler ve sanal ekran bir kez, aynı anda okunur: pencere de çizim de bu tek görüntüye göre kurulur
             Rectangle virt;
             startMons = ReadMonitors(out virt);
@@ -312,15 +322,37 @@ namespace Wallpaper3D
         // monitor = -1: tüm monitörler. Bitmap'lerin sahipliği bu sınıfa geçer.
         public void SetImage(int monitor, Bitmap photo, Bitmap depth, float strength, float focus, Bitmap layer = null, Bitmap bgDepth = null, Bitmap caption = null, bool provisional = false)
         {
+            // yumuşak kopya ve derinlik eteği burada, çağıranın iş parçacığında hazırlanır (çizim iş parçacığını durdurmaz)
+            TexSource source;
+            TestMark("prepare begin");
+            try { source = GLView.Prepare(photo, depth, layer, bgDepth); }
+            catch
+            {
+                photo.Dispose(); depth.Dispose();
+                if (layer != null) layer.Dispose();
+                if (bgDepth != null) bgDepth.Dispose();
+                if (caption != null) caption.Dispose();
+                throw;
+            }
+            TestMark("prepare end");
             lock (sync)
             {
+                // çizim döngüsü bittiyse (hata, durdurma) kuyruğu alacak kimse yok: görsel hemen bırakılır
+                if (closed)
+                {
+                    source.Dispose(); photo.Dispose(); depth.Dispose();
+                    if (layer != null) layer.Dispose();
+                    if (bgDepth != null) bgDepth.Dispose();
+                    if (caption != null) caption.Dispose();
+                    return;
+                }
                 for (int i = pending.Count - 1; i >= 0; i--)
                     if (pending[i].Monitor == monitor || monitor == -1)
                     {
                         DisposeP(pending[i]);
                         pending.RemoveAt(i);
                     }
-                pending.Add(new Pending { Monitor = monitor, Photo = photo, Depth = depth, Layer = layer, BgDepth = bgDepth, Caption = caption, Strength = strength, Focus = focus, Provisional = provisional });
+                pending.Add(new Pending { Monitor = monitor, Photo = photo, Depth = depth, Layer = layer, BgDepth = bgDepth, Caption = caption, Strength = strength, Focus = focus, Provisional = provisional, Source = source });
             }
         }
 
@@ -329,6 +361,7 @@ namespace Wallpaper3D
 
         static void DisposeP(Pending p)
         {
+            if (p.Source != null) { p.Source.Dispose(); p.Source = null; }
             p.Photo.Dispose(); p.Depth.Dispose();
             if (p.Layer != null) p.Layer.Dispose();
             if (p.BgDepth != null) p.BgDepth.Dispose();
@@ -409,6 +442,8 @@ namespace Wallpaper3D
             public Rectangle Bounds, Work;
             public bool Primary;
             public float X, Y;
+            public float DrawnX = 9, DrawnY = 9;   // son çizilen karedeki konum
+            public bool WasCovered;
             public GLImage Cur, Prev;
             public double FadeStart = -10;
             public bool Covered;
@@ -434,7 +469,7 @@ namespace Wallpaper3D
         [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         static readonly uint selfPid = (uint)Process.GetCurrentProcess().Id;
-        string lastCoverLog = "";
+        int lastCoverMask = -1;
 
         // Bir monitör ancak büyütülmüş ya da tam ekran, tıklamayı geçirmeyen gerçek bir pencereyle örtülüyse duraklar
         // (saydam bindirmeler, bildirimler, araç pencereleri sayılmaz).
@@ -470,8 +505,78 @@ namespace Wallpaper3D
                 }
                 return true;
             }, IntPtr.Zero);
-            string s = who.ToString();
-            if (s != lastCoverLog) { lastCoverLog = s; Store.Log("covered by: " + (s == "" ? "(none)" : s)); }
+            // günlüğe yalnızca hangi monitörün örtülü olduğu değişince yazılır (eskiden öndeki pencere her değiştiğinde
+            // yazılıyordu: günlüğün beşte dördü bu satırlardı)
+            int mask = 0;
+            for (int i = 0; i < mons.Count && i < 30; i++) if (mons[i].Covered) mask |= 1 << i;
+            if (mask != lastCoverMask)
+            {
+                lastCoverMask = mask;
+                string s = who.ToString();
+                Store.Log("covered by: " + (s == "" ? "(none)" : s));
+            }
+        }
+
+        // ---- kare zamanlaması ----
+        // Thread.Sleep'in adımı ~15,6 ms'dir: "1 ms uyu" 15 ms sürer, 60 kare hedefi 36'da kalırdı. Yüksek çözünürlüklü
+        // bekleme zamanlayıcısı (Windows 10 1803+) sistemin genel zamanlayıcı adımına dokunmadan ~0,5 ms doğrulukla uyandırır.
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWaitableTimerEx(IntPtr attr, string name, uint flags, uint access);
+        [DllImport("kernel32.dll")] static extern bool SetWaitableTimer(IntPtr h, ref long due, int period, IntPtr fn, IntPtr arg, bool resume);
+        [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+        [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+        [DllImport("dwmapi.dll")] static extern int DwmGetCompositionTimingInfo(IntPtr hwnd, byte[] info);
+
+        sealed class Pacer : IDisposable
+        {
+            IntPtr timer; bool period;
+            public Pacer()
+            {
+                try { timer = CreateWaitableTimerEx(IntPtr.Zero, null, 0x2 /*HIGH_RESOLUTION*/, 0x1F0003); } catch { }
+                // eski Windows: zamanlayıcı adımı 1 ms'ye indirilir (yalnızca çizim sürerken; bkz. Dispose)
+                if (timer == IntPtr.Zero) try { period = timeBeginPeriod(1) == 0; } catch { }
+            }
+            public bool Precise { get { return timer != IntPtr.Zero; } }
+            public void Wait(double ms)
+            {
+                if (ms <= 0) return;
+                if (timer != IntPtr.Zero)
+                {
+                    long due = -(long)(ms * 10000);
+                    if (due < 0 && SetWaitableTimer(timer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false)) { WaitForSingleObject(timer, (uint)ms + 100); return; }
+                }
+                Thread.Sleep(Math.Max(1, (int)ms));
+            }
+            public void Dispose()
+            {
+                if (timer != IntPtr.Zero) { CloseHandle(timer); timer = IntPtr.Zero; }
+                if (period) { try { timeEndPeriod(1); } catch { } period = false; }
+            }
+        }
+
+        // masaüstü birleştiricisinin (ana ekranın) gerçek yenileme hızı, Hz; bilinmiyorsa 0
+        internal static double RefreshHz()
+        {
+            try
+            {
+                var b = new byte[292];   // DWM_TIMING_INFO (paketli); yalnızca baştaki rateRefresh okunur
+                b[0] = 0x24; b[1] = 0x01;
+                if (DwmGetCompositionTimingInfo(IntPtr.Zero, b) != 0) return 0;
+                uint num = BitConverter.ToUInt32(b, 4), den = BitConverter.ToUInt32(b, 8);
+                double hz = den > 0 ? (double)num / den : 0;
+                return hz >= 20 && hz <= 600 ? hz : 0;
+            }
+            catch { return 0; }
+        }
+
+        // Hedef kare hızını ekranın yenileme hızının tam bölenine oturtur: 144 Hz ekranda 60 kare 2-2-3 yenilemelik düzensiz
+        // adımlarla görünür, 72 kare (her 2 yenilemede bir) eşit adımlarla. 60 Hz ekranda sonuç yine 60'tır (59,94 ise 59,94).
+        internal static double PaceFps(double target, double hz)
+        {
+            if (hz <= 0) return target;
+            double k = Math.Max(1, Math.Round(hz / target));
+            return hz / k;
         }
         internal static bool OnBattery()
         {
@@ -479,12 +584,49 @@ namespace Wallpaper3D
             catch { return false; }
         }
 
+        // yalnızca testler: kare anları (ms), sahte fare, sahte yenileme hızı, yükleme dilimi (piksel)
+        public static readonly List<double> TestFrameTimes = new List<double>();
+        public static bool TestFakeCursor;
+        public static double TestHz;
+        public static int UploadChunk;
+        Pacer pacer;
+
+        // kare aralıklarının özeti (ilk yarım saniye atlanır: ilk görselin yüklenmesi)
+        public static string TestReport()
+        {
+            var t = TestFrameTimes;
+            if (t.Count < 45) return "intervals: too few frames (" + t.Count + ")";
+            var d = new List<double>();
+            for (int i = 1; i < t.Count; i++) if (t[i - 1] - t[0] >= 500) d.Add(t[i] - t[i - 1]);
+            if (d.Count < 10) return "intervals: too few frames (" + t.Count + ")";
+            d.Sort();
+            double sum = 0; foreach (var x in d) sum += x;
+            int late = 0; double med = d[d.Count / 2];
+            foreach (var x in d) if (x > med * 1.5) late++;
+            var sb = new System.Text.StringBuilder();
+            sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture,
+                "intervals n={0} fps={1:0.0} p5={2:0.0} p50={3:0.0} p95={4:0.0} p99={5:0.0} max={6:0.0} ms, late(>1.5x median)={7}",
+                d.Count, 1000 * d.Count / sum, d[(int)(0.05 * d.Count)], med, d[(int)(0.95 * d.Count)], d[(int)(0.99 * d.Count)], d[d.Count - 1], late);
+            // en uzun üç aralık ve olay işaretleri (ilk kareden bu yana ms)
+            var gaps = new List<KeyValuePair<double, double>>();
+            for (int i = 1; i < t.Count; i++) if (t[i - 1] - t[0] >= 500) gaps.Add(new KeyValuePair<double, double>(t[i] - t[i - 1], t[i - 1] - t[0]));
+            gaps.Sort((x, y) => y.Key.CompareTo(x.Key));
+            sb.Append(" | longest:");
+            for (int i = 0; i < 3 && i < gaps.Count; i++) sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture, " {0:0.0} ms at {1:0}", gaps[i].Key, gaps[i].Value);
+            lock (TestMarks) foreach (var m in TestMarks) sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture, " | mark {0:0}: {1}", m.Key - t[0], m.Value);
+            return sb.ToString();
+        }
+        static readonly List<KeyValuePair<double, string>> TestMarks = new List<KeyValuePair<double, string>>();
+        static double TestNow() { return Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; }
+        public static void TestMark(string what) { if (TestScreens != null) lock (TestMarks) TestMarks.Add(new KeyValuePair<double, string>(TestNow(), what)); }
+
         void RenderLoop()
         {
             GLView view = null;
             var mons = startMons;
             var virt = virtRect;
             var all = new HashSet<GLImage>();
+            var uploads = new List<Pending>();     // dokulara yüklenmeyi bekleyen görseller (ilki yükleniyor olabilir)
             try
             {
                 view = new GLView(host.Handle);
@@ -493,48 +635,34 @@ namespace Wallpaper3D
                 Store.Log("live gl: " + view.Info() + (cache ? "" : " (direct drawing)"));
 
                 var clock = Stopwatch.StartNew();
-                double last = 0, lastFrame = -1, lastCover = -1, lastPower = -1, lastLevelChange = 0;
+                double last = 0, lastDue = -1, lastCover = -1, lastPower = -1, lastLevelChange = 0, glFailSince = -1, fpsFrom = 0, lastDraw = -1, hz = 0;
                 const double FadeSec = 1.2;
                 var frame = new RenderFrame();
-                int measured = 0; var samples = new double[3]; int frameNo = 0;
-                bool onBattery = false, imagesChanged = false;
-                var newImages = new List<Pending>();
+                int measured = 0; var samples = new double[3]; int frameNo = 0, fpsFrames = 0;
+                bool onBattery = false, imagesChanged = false, swapLogged = false;
                 var newParams = new List<KeyValuePair<int, float[]>>();
                 FxSettings lastFx = null; bool lastShowDepth = false, lastInvert = false; int lastCap = -1, lastLevel = int.MinValue;
                 bool wasPaused = false;
+                pacer = new Pacer();
+                if (!pacer.Precise) Store.Log("live: high-resolution timer unavailable (1 ms timer period used)");
 
                 while (running)
                 {
                     double now = clock.Elapsed.TotalSeconds;
-                    // kuyruktakiler kilidin içinde yalnızca alınır; dokulara yükleme (büyük fotoğrafta onlarca ms) kilidin dışında yapılır,
+                    // kuyruktakiler kilidin içinde yalnızca alınır; dokulara yükleme kilidin dışında yapılır,
                     // böylece arayüz iş parçacığı (SetParams / SetImage) beklemez
                     lock (sync)
                     {
-                        if (pending.Count > 0) { newImages.AddRange(pending); pending.Clear(); }
+                        foreach (var p in pending)
+                        {
+                            // aynı monitöre daha yeni bir görsel geldiyse henüz yüklenmeye başlanmamış eskisi atlanır
+                            for (int i = uploads.Count - 1; i >= 0; i--)
+                                if (uploads[i].Upload == null && (uploads[i].Monitor == p.Monitor || p.Monitor == -1)) { DisposeP(uploads[i]); uploads.RemoveAt(i); }
+                            uploads.Add(p);
+                        }
+                        pending.Clear();
                         if (paramUpdates.Count > 0) { newParams.AddRange(paramUpdates); paramUpdates.Clear(); }
                     }
-                    foreach (var p in newImages)
-                    {
-                        try
-                        {
-                            var img = view.CreateImage(p.Photo, p.Depth, true, p.Layer, p.BgDepth);
-                            img.Strength = p.Strength; img.Focus = p.Focus; img.Provisional = p.Provisional;
-                            view.SetCaption(img, p.Caption, CaptionRefHeight());
-                            all.Add(img);
-                            for (int i = 0; i < mons.Count; i++)
-                            {
-                                // görsel tek bir monitör için gelse de henüz görseli olmayan monitör siyah kalmaz, aynı görseli alır
-                                if (p.Monitor != -1 && p.Monitor != i && (mons[i].Cur != null || p.Monitor >= mons.Count)) continue;
-                                mons[i].Prev = mons[i].Cur;
-                                mons[i].Cur = img;
-                                mons[i].FadeStart = now;
-                                mons[i].Dirty = true;
-                            }
-                        }
-                        finally { DisposeP(p); }
-                        imagesChanged = true;
-                    }
-                    newImages.Clear();
                     foreach (var kv in newParams)
                         for (int i = 0; i < mons.Count; i++)
                             if ((kv.Key == -1 || kv.Key == i) && mons[i].Cur != null)
@@ -544,20 +672,12 @@ namespace Wallpaper3D
                     float dt = (float)Math.Min(0.1, now - last);
                     last = now;
                     var fx = Fx;
-                    if (PauseOnFullscreen && now - lastCover > 0.5)
-                    {
-                        lastCover = now;
-                        var was = new bool[mons.Count];
-                        for (int i = 0; i < mons.Count; i++) was[i] = mons[i].Covered;
-                        UpdateCovered(mons, host.Handle);
-                        // örtüsü kalkan monitör hemen güncel kareyi alsın
-                        for (int i = 0; i < mons.Count; i++) if (was[i] && !mons[i].Covered) mons[i].Dirty = true;
-                    }
                     if (!PauseOnFullscreen) foreach (var m in mons) m.Covered = false;
                     int coverMask = TestCoverMask;
                     if (coverMask != 0) for (int i = 0; i < mons.Count; i++) mons[i].Covered = (coverMask >> i & 1) != 0;
-                    // güç durumu saniyede bir sorulur (her döngüde sormak boşuna sistem çağrısı)
-                    if (now - lastPower > 1.0) { lastPower = now; onBattery = OnBattery(); }
+                    bool locked = SessionLocked;
+                    // güç durumu ve ekranın yenileme hızı saniyede bir sorulur (her döngüde sormak boşuna sistem çağrısı)
+                    if (now - lastPower > 1.0) { lastPower = now; onBattery = OnBattery(); hz = RefreshHz(); }
                     bool battery = PauseOnBattery && onBattery;
                     bool userPaused = DateTime.Now < PauseUntil;
 
@@ -577,15 +697,26 @@ namespace Wallpaper3D
 
                     W32.POINT c;
                     W32.GetCursorPos(out c);
+                    if (TestFakeCursor) { c.X = (int)(mons[0].Bounds.Left + mons[0].Bounds.Width * (0.5 + 0.45 * Math.Sin(now * 1.7))); c.Y = (int)(mons[0].Bounds.Top + mons[0].Bounds.Height * (0.5 + 0.4 * Math.Cos(now * 1.1))); }
 
                     bool anyVisible = false, moving = false, fading = false;
                     float a = 1f - (float)Math.Exp(-dt * 4.5);
                     bool followMouse = fx.Camera == 1 || fx.Camera == 3;
                     foreach (var m in mons)
                     {
-                        // geçiş sürerken ve bittikten sonraki ilk karede (eski görsel bırakılır) monitör yeniden çizilir
-                        if (m.Prev != null) { m.Dirty = true; if (now - m.FadeStart < FadeSec) fading = true; }
-                        if (m.Covered) continue;
+                        bool hidden = m.Covered || locked;
+                        // örtüsü kalkan monitör hemen güncel kareyi alsın
+                        if (m.WasCovered && !hidden) m.Dirty = true;
+                        m.WasCovered = hidden;
+                        if (m.Prev != null)
+                        {
+                            // görünmeyen monitörde geçiş canlandırılmaz: tek karede yeni görsele geçilir
+                            if (hidden) m.FadeStart = -10;
+                            // geçiş sürerken ve bittikten sonraki ilk karede (eski görsel bırakılır) monitör yeniden çizilir
+                            m.Dirty = true;
+                            if (now - m.FadeStart < FadeSec) fading = true;
+                        }
+                        if (hidden) continue;
                         anyVisible = true;
                         if (paused || !followMouse) continue;
                         float tx = (c.X - (m.Bounds.Left + m.Bounds.Width / 2f)) / (m.Bounds.Width / 2f);
@@ -593,28 +724,36 @@ namespace Wallpaper3D
                         tx = Math.Max(-1, Math.Min(1, tx));
                         ty = Math.Max(-1, Math.Min(1, ty));
                         if (invert) { tx = -tx; ty = -ty; }
-                        float nx = m.X + (tx - m.X) * a, ny = m.Y + (ty - m.Y) * a;
-                        if (Math.Abs(nx - m.X) > 0.0004f || Math.Abs(ny - m.Y) > 0.0004f) { moving = true; m.Dirty = true; }
-                        m.X = nx; m.Y = ny;
+                        m.X += (tx - m.X) * a; m.Y += (ty - m.Y) * a;
+                        // Hedefe yaklaşma sürüyorsa akıcı (60) kare. Yeniden çizim kararı son çizilen kareye göre verilir: eskiden
+                        // iki döngü arasındaki farka bakılıyordu; kareden hemen sonra dönen döngüde fark ~0 çıkıp "fare durdu"
+                        // sanılıyor, döngü boşta uykusuna geçip kare atlıyordu.
+                        if (Math.Abs(tx - m.X) > 0.006f || Math.Abs(ty - m.Y) > 0.006f) moving = true;
+                        if (Math.Abs(m.X - m.DrawnX) > 0.0004f || Math.Abs(m.Y - m.DrawnY) > 0.0004f) m.Dirty = true;
                     }
 
                     PauseReason = !anyVisible ? "full" : battery ? "battery" : userPaused ? "user" : null;
                     bool animate = fx.Animated && anyVisible && !paused;
                     // kendiliğinden hareket (Ken Burns, süzülme) yalnızca görünen monitörlerde sürer
-                    if (animate) foreach (var m in mons) if (!m.Covered) m.Dirty = true;
+                    if (animate) foreach (var m in mons) if (!m.Covered && !locked) m.Dirty = true;
                     bool dirty = false;
                     foreach (var m in mons) if (m.Dirty) dirty = true;
                     // zayıf ekran kartı en düşük düzeyde bile yetişemiyorsa 60 kare zorlanmaz
                     bool slow = level <= -2 && AvgFrameMs > 13;
                     int fps = FpsCap > 0 ? FpsCap : (moving || fading) && !slow ? 60 : 30;
-                    double minInterval = 1.0 / Math.Max(10, fps);
+                    double minInterval = 1.0 / Math.Max(10, PaceFps(fps, TestScreens != null && TestHz > 0 ? TestHz : hz));
+                    // Kareler mutlak bir takvime göre çizilir (son karenin planlanan anı + aralık): uyanma gecikmeleri birikmez.
+                    double due = lastDue + minInterval;
+                    bool drew = false;
 
-                    if (dirty && (now - lastFrame) >= minInterval * 0.95)
+                    if (dirty && now >= due - 0.0005)
                     {
-                        lastFrame = now;
+                        // geride kalındıysa (boşta bekleme, yükleme, duraklama) takvim şimdiden başlar
+                        lastDue = now - due > minInterval ? now : due;
+                        drew = true;
                         bool measure = (++frameNo % 10) == 0;
                         var t0 = clock.Elapsed.TotalMilliseconds;
-                        view.MakeCurrent();
+                        bool glOk = view.MakeCurrent();
                         frame.Fx = fx;
                         frame.Time = now;
                         frame.ShowDepth = showDepth;
@@ -650,6 +789,7 @@ namespace Wallpaper3D
                             view.Draw(m.Cur, vx, vy, vw, vh, frame);
                             if (!mf && m.Prev != null) { m.Prev = null; imagesChanged = true; }
                             m.Dirty = false; m.Frames++;
+                            m.DrawnX = m.X; m.DrawnY = m.Y;
                             if (!m.Covered) drawnPx += px;
                         }
                         if (cache)
@@ -686,7 +826,13 @@ namespace Wallpaper3D
                                 measured = 0;
                             }
                         }
-                        view.Swap();
+                        // SwapBuffers'ın sonucu yalnızca günlüğe yazılır: katmanlı masaüstü penceresinde zararsız bir FALSE,
+                        // canlı duvar kağıdını boş yere yeniden kurdurmasın. Bağlam kaybını MakeCurrent ve FatalError yakalar.
+                        if (!view.Swap() && !swapLogged) { swapLogged = true; Store.Log("live: SwapBuffers failed (logged once)"); }
+                        if (TestScreens != null) TestFrameTimes.Add(TestNow());
+                        if (now - lastDraw > 0.25) { fpsFrames = 0; fpsFrom = now; } else fpsFrames++;
+                        lastDraw = now;
+                        if (now - fpsFrom >= 1.0) { Fps = (float)(fpsFrames / (now - fpsFrom)); fpsFrames = 0; fpsFrom = now; }
                         if ((frameNo & 15) == 0 || TestScreens != null)
                         {
                             var sb = new System.Text.StringBuilder("frames=" + frameNo + " level=" + level + " ms=" + AvgFrameMs.ToString("0.0") + " cache=" + cache);
@@ -702,15 +848,64 @@ namespace Wallpaper3D
                             foreach (var m in mons) { if (m.Cur != null) used.Add(m.Cur); if (m.Prev != null) used.Add(m.Prev); }
                             all.RemoveWhere(img => { if (used.Contains(img)) return false; view.DeleteImage(img); return true; });
                         }
+
+                        // Bağlam düştüyse (sürücü sıfırlandı, ekran kartı belleği tükendi) çizim sessizce boşa gider ve görüntü
+                        // donuk kalır: döngü hata ile biter, uygulama canlı duvar kağıdını yeniden kurar.
+                        if ((frameNo & 63) == 0) { string fatal = view.FatalError(); if (fatal != null) throw new Exception(fatal); }
+                        if (glOk) glFailSince = -1;
+                        else if (glFailSince < 0) glFailSince = now;
+                        else if (now - glFailSince > 30) throw new Exception("OpenGL drawing fails (context or window lost)");
                     }
-                    else if (PauseReason != null) Thread.Sleep(dirty ? 20 : 120);   // duraklatılmışken (tam ekran, pil, kullanıcı) seyrek uyan
-                    else if (dirty)
+
+                    // ---- kare aralığında yapılan işler (sıradaki kareyi geciktirmezler) ----
+                    // Yeni görsel dokulara dilim dilim yüklenir: hareket sürerken kare başına bir dilim (~2 MP, birkaç ms),
+                    // kimse bakmıyorken ya da hiçbir şey kıpırdamıyorken arka arkaya.
+                    bool uploading = uploads.Count > 0;
+                    if (uploading)
                     {
-                        // sıradaki kareye kadar uyu (eskiden 2 ms'de bir boşuna uyanıyordu)
-                        int ms = (int)((lastFrame + minInterval * 0.95 - clock.Elapsed.TotalSeconds) * 1000);
-                        Thread.Sleep(Math.Max(1, Math.Min(20, ms)));
+                        var p = uploads[0];
+                        bool done = false;
+                        try
+                        {
+                            if (p.Upload == null) { p.Upload = view.BeginImage(p.Source); TestMark("upload begin"); }
+                            done = view.StepImage(p.Upload, UploadChunk > 0 ? UploadChunk : 2000000);
+                            if (done)
+                            {
+                                var img = p.Upload.Image;
+                                img.Strength = p.Strength; img.Focus = p.Focus; img.Provisional = p.Provisional;
+                                view.SetCaption(img, p.Caption, CaptionRefHeight());
+                                all.Add(img);
+                                // geçiş, yükleme bittikten sonra başlar (eskiden yüklemeden önceki an alınıyor, geçişin başı atlanıyordu)
+                                double t = clock.Elapsed.TotalSeconds;
+                                for (int i = 0; i < mons.Count; i++)
+                                {
+                                    // görsel tek bir monitör için gelse de henüz görseli olmayan monitör siyah kalmaz, aynı görseli alır
+                                    if (p.Monitor != -1 && p.Monitor != i && (mons[i].Cur != null || p.Monitor >= mons.Count)) continue;
+                                    mons[i].Prev = mons[i].Cur;
+                                    mons[i].Cur = img;
+                                    mons[i].FadeStart = t;
+                                    mons[i].Dirty = true;
+                                }
+                                imagesChanged = true;
+                            }
+                        }
+                        catch { view.AbortImage(p.Upload); uploads.RemoveAt(0); DisposeP(p); throw; }
+                        if (done) { TestMark("upload end"); uploads.RemoveAt(0); DisposeP(p); TestMark("disposed"); }
                     }
-                    else Thread.Sleep(20);
+
+                    // örtülme denetimi (pencere listesi taraması, ~1 ms) da kareden sonra yapılır
+                    if (PauseOnFullscreen && now - lastCover > 0.5)
+                    {
+                        lastCover = now;
+                        UpdateCovered(mons, host.Handle);
+                    }
+
+                    // ---- bekleme ----
+                    double after = clock.Elapsed.TotalSeconds;
+                    if (uploading && !drew && !dirty) { }                       // yalnızca yükleme var: beklemeden sürdür
+                    else if (PauseReason != null && !dirty) Thread.Sleep(uploads.Count > 0 ? 1 : 120);   // duraklatılmışken seyrek uyan
+                    else if (dirty || drew) pacer.Wait(Math.Min(50, (lastDue + minInterval - after) * 1000));   // sıradaki kare anına kadar
+                    else pacer.Wait(1000.0 / 30);                                // boşta: fare 30 Hz yoklanır
                 }
             }
             catch (Exception ex)
@@ -721,6 +916,12 @@ namespace Wallpaper3D
             }
             finally
             {
+                if (pacer != null) { pacer.Dispose(); pacer = null; }
+                // Yarım kalan yükleme ve kuyrukta bekleyen görseller, döngü hata ile bitse de bırakılır (eskiden yalnızca olağan
+                // çıkışta bırakılıyor, her hatalı denemede ~100 MB sonlandırıcıya kalıyordu).
+                lock (sync) { closed = true; uploads.AddRange(pending); pending.Clear(); }
+                foreach (var p in uploads) { try { if (view != null && p.Upload != null) view.AbortImage(p.Upload); } catch { } DisposeP(p); }
+                uploads.Clear();
                 if (view != null)
                 {
                     try { foreach (var m in mons) view.DeleteTarget(m.Target); foreach (var img in all) view.DeleteImage(img); } catch { }

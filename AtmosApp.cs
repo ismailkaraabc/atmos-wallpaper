@@ -66,16 +66,18 @@ namespace Wallpaper3D
         readonly SemaphoreSlim sem = new SemaphoreSlim(0);
         volatile bool done;
         public void Add(Job j) { lock (list) { if (j.User) list.AddFirst(j); else list.AddLast(j); } sem.Release(); }
+        public Action OnIdle;   // çalıştırılabilecek iş yokken, her beklemenin ardından çağrılır (işçi iş parçacığında)
         public Job Take(Func<Job, bool> canRunNow)
         {
             while (!done)
             {
-                sem.Wait(2000);
+                // önce tara, iş yoksa bekle: yeni iş gelince ya da 2 sn'de bir (pil durumu değişmiş olabilir) yeniden bakılır
                 lock (list)
                 {
                     for (var n = list.First; n != null; n = n.Next)
                         if (canRunNow(n.Value)) { list.Remove(n); return n.Value; }
                 }
+                if (!sem.Wait(2000) && OnIdle != null) OnIdle();
             }
             return null;
         }
@@ -94,7 +96,7 @@ namespace Wallpaper3D
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         static readonly string[] ImageExt = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff" };
-        public static readonly string Version = "1.1.1";
+        public static readonly string Version = "1.2";
         public const string RepoUrl = "https://github.com/ismailkaraabc/atmos-wallpaper";
         // sürüm denetimi: depodaki version.json (yalnızca sürüm numarası okunur)
         public const string VersionUrl = "https://raw.githubusercontent.com/ismailkaraabc/atmos-wallpaper/main/version.json";
@@ -110,7 +112,39 @@ namespace Wallpaper3D
         readonly JobQueue jobs = new JobQueue();
         readonly System.Collections.Concurrent.BlockingCollection<Item> thumbJobs = new System.Collections.Concurrent.BlockingCollection<Item>();
         readonly HashSet<string> depthBusy = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        readonly Dictionary<string, Item> pendingApply = new Dictionary<string, Item>(StringComparer.OrdinalIgnoreCase);
+        // Derinliği beklenen "uygula" istekleri: hangi monitöre ve kimin isteğiyle (kullanıcı / otomatik) yapılacağı da saklanır.
+        // Eskiden yalnızca görsel saklanıyordu: derinlik bitince otomatik değişim "kullanıcı uyguladı" gibi bütün monitörlere
+        // uygulanıyor, bildirim gösteriyor ve duraklatmayı iptal ediyordu.
+        class PendingApply { public Item It; public int Monitor; public bool User; public List<int> Also; }
+        // Aynı görsel için bekleyen eski istek ile yenisi ayrı ekranlar içinse (aynı görsel iki ekranda, derinliği yeniden
+        // çıkarılıyor) eski ekran da korunur; yoksa yalnızca son istenen ekran görseli alır, diğeri boş kalırdı.
+        internal static List<int> AlsoMonitors(int newMonitor, int oldMonitor, List<int> oldAlso)
+        {
+            if (newMonitor == -1 || oldMonitor == -1) return null;
+            var r = new List<int>();
+            if (oldAlso != null) r.AddRange(oldAlso);
+            if (!r.Contains(oldMonitor)) r.Add(oldMonitor);
+            r.RemoveAll(m => m == newMonitor);
+            return r.Count == 0 ? null : r;
+        }
+        readonly Dictionary<string, PendingApply> pendingApply = new Dictionary<string, PendingApply>(StringComparer.OrdinalIgnoreCase);
+
+        // Aynı monitör için daha yeni bir istek geldi: bekleyen eski istek düşer (yoksa derinliği sonradan biten eski görsel
+        // yenisinin üzerine yazardı). Kullanıcının bekleyen isteğini otomatik değişim düşürmez.
+        void DropPendingFor(int monitor, bool user, string except)
+        {
+            if (pendingApply.Count == 0) return;
+            foreach (var k in pendingApply.Keys.ToList())
+            {
+                var p = pendingApply[k];
+                if (string.Equals(k, except, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!Supersedes(monitor, user, p.Monitor, p.User)) continue;
+                pendingApply.Remove(k);
+                pendingAuto.Remove(k);
+                Store.Log("apply: superseded " + k);
+                if (Selected == p.It) ResetApplyButton(Selected);
+            }
+        }
         readonly Dictionary<string, SD.Size> sizes = new Dictionary<string, SD.Size>(StringComparer.OrdinalIgnoreCase);
         readonly List<FileSystemWatcher> watchers = new List<FileSystemWatcher>();
         readonly Net net = new Net();
@@ -169,7 +203,8 @@ namespace Wallpaper3D
 
             // masaüstündekiler önce: eski katman önbelleğinin bir kerelik yeniden değerlendirmesi onlardan başlar
             var layerCheck = items.OrderBy(i => cfg.Current.Contains(i.Path, StringComparer.OrdinalIgnoreCase) ? 0 : 1).ToList();
-            new Thread(() => { RecheckLayerCache(layerCheck); DropFragmentedLayers(layerCheck); JobWorker(); }) { IsBackground = true, Name = "Atmos AI" }.Start();
+            // "Atmos AI" önceliği düşürülmez: GC bu iş parçacığında çalışırken çizim askıda bekler (ağır iş zaten düşük öncelikli alt süreçte)
+            new Thread(() => { if (Depth.LayersOn) { RecheckLayerCache(layerCheck); DropFragmentedLayers(layerCheck); } JobWorker(); }) { IsBackground = true, Name = "Atmos AI" }.Start();
             new Thread(ThumbWorker) { IsBackground = true, Name = "Atmos thumbs" }.Start();
 
             // önce masaüstündekiler (derinlik + katman), sonra kütüphanenin geri kalanı
@@ -214,11 +249,15 @@ namespace Wallpaper3D
             }
 
             rotateTimer = new DispatcherTimer();
-            rotateTimer.Tick += (s, e) => { if (live != null && live.IsRunning) Next(); };
+            rotateTimer.Tick += Guard("rotate", RotateTick);
             minuteTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
-            minuteTimer.Tick += (s, e) => { CheckSchedules(); CheckForUpdate(false); };
+            minuteTimer.Tick += Guard("schedules", CheckSchedules);
+            minuteTimer.Tick += Guard("update check", () => CheckForUpdate(false));
+            minuteTimer.Tick += Guard("health", LogHealth);
             statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            statusTimer.Tick += (s, e) => { UpdateLiveStatus(); if (++statusTicks % 5 == 0) CheckLivePlacement(); };
+            statusTimer.Tick += Guard("live status", UpdateLiveStatus);
+            statusTimer.Tick += Guard("live placement", () => { if (++statusTicks % 5 == 0) { CheckSessionLock(); CheckLivePlacement(); } });
+            statusTimer.Tick += Guard("postponed change", PostponedChangeTick);
             statusTimer.Start();
 
             win.Closing += OnClosing;
@@ -228,7 +267,7 @@ namespace Wallpaper3D
 
             if (!demo)
             {
-                ThreadPool.QueueUserWorkItem(_ => { Thread.Sleep(3000); Updater.Cleanup(Updater.AppDir); });
+                ThreadPool.QueueUserWorkItem(_ => { Thread.Sleep(3000); Updater.Cleanup(Updater.AppDir); Updater.RemoveRetired(Updater.AppDir); });
                 if (JustUpdated)
                 {
                     var note = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -259,8 +298,9 @@ namespace Wallpaper3D
                         Store.Log(string.Format("autostart: desktop {0} after {1:0} s", readyTicks >= 6 ? "ready" : "NOT ready", bootWatch.Elapsed.TotalSeconds));
                     }
                     boot.Stop();
+                    liveBooted = true;
                     if (cfg.LiveOn) ResumeLive();
-                    RestartRotation();
+                    ArmRotation(false);
                     CheckSchedules();
                 };
                 boot.Start();
@@ -290,6 +330,7 @@ namespace Wallpaper3D
             if (page == "PageDiscover" || page == "PageAuto") RefreshTopicTiles();
             if (page == "PageDiscover") SeedPreviews();   // konu kapakları: açılışta değil, Keşfet ilk açıldığında
             if (page == "PageAuto") UpdateAutoUi();
+            if (page == "PageStudio" && pv != null) SetPreviewImage(Selected);   // başka sayfadayken seçilen görsel şimdi yüklenir
             pvDirty = true;
         }
 
@@ -335,7 +376,7 @@ namespace Wallpaper3D
                 F<RadioButton>(kv.Key).Checked += (s, e) => { if (loading) return; filter = f; cfg.LibFilter = f; ApplyFilter(); SaveSoon(); };
             }
             var search = F<TextBox>("SearchBox");
-            search.TextChanged += (s, e) => { F<TextBlock>("SearchHint").Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; ApplyFilter(); };
+            search.TextChanged += (s, e) => { F<TextBlock>("SearchHint").Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; Debounce("search", 180, ApplyFilter); };
             F<Button>("BtnAddPhoto").Click += (s, e) => AddDialog();
             F<Button>("BtnEmptyAdd").Click += (s, e) => AddDialog();
             F<Button>("BtnEmptySources").Click += (s, e) => F<RadioButton>("NavDiscover").IsChecked = true;
@@ -793,6 +834,7 @@ namespace Wallpaper3D
         void Exit()
         {
             exiting = true;
+            Store.Log("exit: normal");
             StopLive(false);
             if (hotkeys != null) hotkeys.Release();
             SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
@@ -914,9 +956,11 @@ namespace Wallpaper3D
         // Pencere yeniden açılınca hepsi kendiliğinden geri gelir (küçük resimler diskteki önbellekten).
         void ReleaseUiMemory()
         {
-            if (pv != null) { pv.DeleteImage(pvImg); pv.Dispose(); pv = null; }
+            if (pv != null) { try { pv.DeleteImage(pvImg); pv.Dispose(); } catch { } pv = null; }
             if (glHost != null) { glHost.Dispose(); glHost = null; }
             pvImg = null; pvPath = null; wb = null;
+            pvSeq++;              // süren önizleme yüklemesi artık geçersiz
+            pvFailed = false;     // önizleme bir kez hata verdiyse pencere yeniden açılınca baştan denenir
             F<Image>("PreviewImage").Source = null;
             foreach (var it in items) { it.ThumbPath = null; it.Thumb = null; }
             foreach (var t in topics) if (t.cover != null) { t.cover = null; t.N("Cover", "CoverVisibility"); }
@@ -927,7 +971,10 @@ namespace Wallpaper3D
                 // küçük resimlerin yerel (WIC) belleği sonlandırıcılarla bırakılır
                 GC.WaitForPendingFinalizers();
                 GC.Collect();
-                try { SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1)); } catch { }
+                // Çalışma kümesini boşaltmak çizim iş parçacığının sayfalarını da diske atar; masaüstü görünürken sonraki
+                // kareler sayfa hatasıyla takılırdı. Yalnızca çizim yokken ya da duraklamışken yapılır.
+                if (live == null || !live.IsRunning || live.PauseReason != null)
+                    try { using (var p = Process.GetCurrentProcess()) SetProcessWorkingSetSize(p.Handle, (IntPtr)(-1), (IntPtr)(-1)); } catch { }
             }));
         }
 
@@ -1012,9 +1059,12 @@ namespace Wallpaper3D
                 pv.BeginOffscreen(w, h);
                 pv.Draw(pvImg, 0, 0, w, h, rf);
                 wb.Lock();
-                pv.EndOffscreen(wb.BackBuffer, wb.BackBufferStride);
-                wb.AddDirtyRect(new Int32Rect(0, 0, w, h));
-                wb.Unlock();
+                try
+                {
+                    pv.EndOffscreen(wb.BackBuffer, wb.BackBufferStride);
+                    wb.AddDirtyRect(new Int32Rect(0, 0, w, h));
+                }
+                finally { wb.Unlock(); }
             }
             catch (Exception ex) { pvFailed = true; F<TextBlock>("PreviewMsg").Text = Loc.T("pv.glfail", ex.Message); Store.Log("preview: " + ex); }
         }
@@ -1028,24 +1078,30 @@ namespace Wallpaper3D
             else if (!File.Exists(it.Path)) msg.Text = Loc.T("pv.missing");
             else if (it.Preview) msg.Text = Loc.T("pv.fetching");
 
-            if (ready && pv != null && pvPath != path)
+            // Stüdyo görünmüyorken (Kitaplık'ta gezerken) yüklenmez; Stüdyo'ya dönünce yüklenir (bkz. ShowPageOf)
+            if (ready && pv != null && pvPath != path && F<FrameworkElement>("PageStudio").Visibility == Visibility.Visible)
             {
-                try
+                if (!demo || TestAsyncPreview) QueuePreview(it, path);
+                else
                 {
-                    using (var photo = Images.Load(SourceOf(it), 2400))
-                    using (var depth = new SD.Bitmap(Store.DepthFile(it.Path)))
-                    using (var layer = LoadIf(Store.LayerFile(it.Path)))
-                    using (var bgDepth = LoadIf(Store.BgDepthFile(it.Path)))
+                    // testler: ekran görüntüsü alınırken önizleme hazır olsun diye yerinde yüklenir
+                    try
                     {
-                        var img = pv.CreateImage(photo, depth, true, layer, bgDepth);
-                        img.Provisional = LayersPending(it);
-                        using (var cap = MakeCaption(it)) pv.SetCaption(img, cap, LiveWallpaper.CaptionRefHeight());
-                        pv.DeleteImage(pvImg);
-                        pvImg = img;
-                        pvPath = path;
+                        using (var photo = Images.Load(SourceOf(it), 2400))
+                        using (var depth = new SD.Bitmap(Store.DepthFile(it.Path)))
+                        using (var layer = LoadIf(Store.LayerFile(it.Path)))
+                        using (var bgDepth = LoadIf(Store.BgDepthFile(it.Path)))
+                        {
+                            var img = pv.CreateImage(photo, depth, true, layer, bgDepth);
+                            img.Provisional = LayersPending(it);
+                            using (var cap = MakeCaption(it)) pv.SetCaption(img, cap, LiveWallpaper.CaptionRefHeight());
+                            pv.DeleteImage(pvImg);
+                            pvImg = img;
+                            pvPath = path;
+                        }
                     }
+                    catch (Exception ex) { ready = false; msg.Text = Loc.T("t.error", ex.Message); }
                 }
-                catch (Exception ex) { ready = false; msg.Text = Loc.T("t.error", ex.Message); }
             }
             if (!ready && pvImg != null && pv != null) { pv.DeleteImage(pvImg); pvImg = null; pvPath = null; }
             bool show = ready && (pv != null || pvFailed == false);
@@ -1054,6 +1110,145 @@ namespace Wallpaper3D
             F<Border>("PreviewInfo").Visibility = it == null ? Visibility.Collapsed : Visibility.Visible;
             pvDirty = true;
             UpdateHint();
+        }
+
+        // Önizleme görselini çözmek, ölçeklemek ve dokulara hazırlamak 0,3-0,5 sn sürer. Eskiden arayüz iş parçacığında
+        // yapılıyor, her seçimde pencere donuyordu. Şimdi ayrı bir iş parçacığında hazırlanır; arayüzde yalnızca dokular
+        // yüklenir (~20 ms). Art arda seçimlerde aradakiler atlanır, yalnızca sonuncusu yüklenir.
+        sealed class PvLoad { public string Path, Photo, Depth, Layer, BgDepth; public int Seq; }
+        PvLoad pvWanted;
+        int pvSeq;
+        Thread pvLoader;
+        readonly AutoResetEvent pvWake = new AutoResetEvent(false);
+        readonly object pvLock = new object();
+
+        void QueuePreview(Item it, string path)
+        {
+            var job = new PvLoad { Path = path, Photo = SourceOf(it), Depth = Store.DepthFile(path), Layer = Store.LayerFile(path), BgDepth = Store.BgDepthFile(path), Seq = ++pvSeq };
+            lock (pvLock) pvWanted = job;
+            if (pvLoader == null)
+            {
+                pvLoader = new Thread(PreviewLoader) { IsBackground = true, Name = "Atmos preview" };
+                pvLoader.Start();
+            }
+            pvWake.Set();
+        }
+
+        void PreviewLoader()
+        {
+            while (true)
+            {
+                pvWake.WaitOne();
+                PvLoad job;
+                lock (pvLock) { job = pvWanted; pvWanted = null; }
+                if (job == null) continue;
+                SD.Bitmap photo = null, depth = null, layer = null, bgDepth = null;
+                TexSource src = null;
+                Exception err = null;
+                try
+                {
+                    photo = Images.Load(job.Photo, 2400);
+                    depth = new SD.Bitmap(job.Depth);
+                    layer = LoadIf(job.Layer); bgDepth = LoadIf(job.BgDepth);
+                    src = GLView.Prepare(photo, depth, layer, bgDepth);
+                }
+                catch (Exception ex) { err = ex; }
+                win.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    try { PreviewLoaded(job, src, err); }
+                    finally
+                    {
+                        if (src != null) src.Dispose();
+                        foreach (var b in new[] { photo, depth, layer, bgDepth }) if (b != null) b.Dispose();
+                    }
+                }));
+            }
+        }
+
+        // önizleme yüklenemedi: önceki görselin görüntüsü kalmaz, hata iletisi görünür
+        void PreviewFailed(string error)
+        {
+            if (pvImg != null && pv != null) try { pv.DeleteImage(pvImg); } catch { }
+            pvImg = null; pvPath = null;
+            F<TextBlock>("PreviewMsg").Text = Loc.T("t.error", error);
+            F<Image>("PreviewImage").Visibility = Visibility.Hidden;
+            F<StackPanel>("PreviewEmpty").Visibility = Visibility.Visible;
+            UpdateHint();
+        }
+
+        void PreviewLoaded(PvLoad job, TexSource src, Exception err)
+        {
+            var it = Selected;
+            // bu arada başka görsel seçildi, pencere kapandı ya da görsel değişti: sonuç atılır
+            if (job.Seq != pvSeq || pv == null || it == null || !string.Equals(it.Path, job.Path, StringComparison.OrdinalIgnoreCase)) return;
+            if (err != null) { PreviewFailed(err.Message); return; }
+            ImageUpload up = null;
+            try
+            {
+                up = pv.BeginImage(src);
+                while (!pv.StepImage(up, int.MaxValue)) { }
+                var img = up.Image;
+                img.Provisional = LayersPending(it);
+                using (var cap = MakeCaption(it)) pv.SetCaption(img, cap, LiveWallpaper.CaptionRefHeight());
+                pv.DeleteImage(pvImg);
+                pvImg = img;
+                pvPath = job.Path;
+                PreviewLoads++;
+            }
+            catch (Exception ex)
+            {
+                try { pv.AbortImage(up); } catch { }
+                PreviewFailed(ex.Message);
+                return;
+            }
+            F<Image>("PreviewImage").Visibility = Visibility.Visible;
+            F<StackPanel>("PreviewEmpty").Visibility = Visibility.Collapsed;
+            pvDirty = true;
+            UpdateHint();
+        }
+
+        // Art arda gelen olayları (her tuş vuruşu gibi) tek bir çağrıya indirir: son olaydan ms sonra çalışır.
+        readonly Dictionary<string, DispatcherTimer> debounces = new Dictionary<string, DispatcherTimer>();
+        void Debounce(string name, int ms, Action a)
+        {
+            DispatcherTimer t;
+            if (!debounces.TryGetValue(name, out t))
+            {
+                t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+                var timer = t;
+                t.Tick += (s, e) => { timer.Stop(); try { a(); } catch (Exception ex) { Store.Log("debounce " + name + ": " + ex); } };
+                debounces[name] = t;
+            }
+            t.Stop();
+            t.Start();
+        }
+
+        // Listeyi yerinde günceller: yalnızca çıkan ve giren kartlar değişir. Eskiden her değişiklikte (arka planda inen her
+        // görsel, silme, arama) bütün kartlar silinip yeniden üretiliyor, seçim düşüp önizleme baştan yükleniyordu.
+        // Liste büyük ölçüde değişiyorsa (süzgeç değişimi) baştan kurmak daha ucuzdur.
+        void SyncView(List<Item> next)
+        {
+            var want = new HashSet<Item>(next);
+            int stay = view.Count(i => want.Contains(i));
+            bool rebuild = view.Count == 0 || stay < view.Count / 2 || stay < next.Count / 2;
+            if (!rebuild)
+            {
+                for (int i = view.Count - 1; i >= 0; i--) if (!want.Contains(view[i])) view.RemoveAt(i);
+                int moved = 0;
+                for (int i = 0; i < next.Count && !rebuild; i++)
+                {
+                    if (i < view.Count && view[i] == next[i]) continue;
+                    int j = view.IndexOf(next[i]);
+                    if (j >= 0) view.Move(j, i); else view.Insert(i, next[i]);
+                    if (++moved > 60) rebuild = true;   // sıra baştan sona değişmiş
+                }
+                while (!rebuild && view.Count > next.Count) view.RemoveAt(view.Count - 1);
+            }
+            if (rebuild)
+            {
+                view.Clear();
+                foreach (var i in next) view.Add(i);
+            }
         }
 
         // ================= Kitaplık =================
@@ -1084,11 +1279,7 @@ namespace Wallpaper3D
                                   || i.SourceName.IndexOf(q, StringComparison.CurrentCultureIgnoreCase) >= 0);
             // liste değişmediyse yeniden kurma (ApplyFilter birçok yerden çağrılır; her kurulum tüm kartları yeniden üretir)
             var next = src.ToList();
-            if (!next.SequenceEqual(view))
-            {
-                view.Clear();
-                foreach (var i in next) view.Add(i);
-            }
+            if (!next.SequenceEqual(view)) SyncView(next);
             bool empty = view.Count == 0;
             F<StackPanel>("LibEmpty").Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             if (empty)
@@ -1142,7 +1333,8 @@ namespace Wallpaper3D
             if (it == null) return;
             ShowWindow();
             F<RadioButton>("NavStudio").IsChecked = true;
-            F<TextBox>("SearchBox").Text = "";
+            var sbox = F<TextBox>("SearchBox");
+            if (sbox.Text.Length > 0) { sbox.Text = ""; ApplyFilter(); }   // süzme artık gecikmeli: aşağıdaki denetim güncel listeyi görsün
             if (withFilter != null) SetFilter(withFilter);
             if (!view.Contains(it)) SetFilter("all");
             var list = F<ListBox>("LibList");
@@ -1287,7 +1479,7 @@ namespace Wallpaper3D
                 F<ListBox>("LibList").SelectedItem = added[added.Count - 1];
                 if (added.Count > 1) Toast(Loc.T("t.added", added.Count));
             }
-            RestartRotation();
+            ArmRotation(false);
             SaveSoon();
             return added;
         }
@@ -1529,7 +1721,46 @@ namespace Wallpaper3D
 
         // ================= Klasör izleme =================
 
+        // İzlenen klasöre düşen dosyalar toplu eklenir. Eskiden her dosya için ayrı zamanlayıcı kurulup tek tek ekleniyordu:
+        // klasöre 200 fotoğraf kopyalanınca liste 200 kez baştan kuruluyor, 200 bildirim çıkıyordu.
+        readonly Dictionary<string, int> watchPending = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        DispatcherTimer watchTimer;
+
+        void WatchSoon()
+        {
+            if (watchTimer == null)
+            {
+                watchTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+                watchTimer.Tick += Guard("watch", WatchTick);
+            }
+            if (!watchTimer.IsEnabled) watchTimer.Start();
+        }
+
+        void WatchTick()
+        {
+            var ready = new List<string>();
+            foreach (var p in watchPending.Keys.ToList())
+            {
+                // büyük dosya hâlâ kopyalanıyorsa (açılamıyor) biraz daha bekle (en çok ~1 dk); yoksa bozuk sayılıp hiç eklenmezdi
+                if (watchPending[p] < 0) { watchPending[p] = 0; continue; }   // yeni gelen: en az bir tur beklenir (yazma sürüyor olabilir)
+                if (File.Exists(p) && IsLocked(p) && ++watchPending[p] < 30) continue;
+                watchPending.Remove(p);
+                if (File.Exists(p)) ready.Add(p);
+            }
+            if (watchPending.Count == 0) watchTimer.Stop();
+            if (ready.Count == 0) return;
+            var added = AddFiles(ready, null, false);
+            if (added.Count == 1) Notify(NFetch, Loc.T("t.watchadded", Path.GetFileName(added[0].Path)));
+            else if (added.Count > 1) Notify(NFetch, Loc.T("t.watchadded", Path.GetFileName(added[0].Path) + " +" + (added.Count - 1)));
+        }
+
         void Watch(string folder, bool scan)
+        {
+            try { WatchCore(folder, scan); }
+            catch (Exception ex) { Store.Log("watch: " + folder + ": " + ex.Message); }
+        }
+
+        void WatchCore(string folder, bool scan)
         {
             if (!Directory.Exists(folder)) return;
             if (scan) AddFiles(Directory.EnumerateFiles(folder).Where(f => Array.IndexOf(ImageExt, Path.GetExtension(f).ToLowerInvariant()) >= 0).ToList(), null, false);
@@ -1537,23 +1768,12 @@ namespace Wallpaper3D
             FileSystemEventHandler h = (s, e) =>
             {
                 string p = e.FullPath;
-                win.Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-                    int tries = 0;
-                    t.Tick += (s2, e2) =>
-                    {
-                        // büyük dosya hâlâ kopyalanıyorsa (açılamıyor) biraz daha bekle; yoksa bozuk sayılıp hiç eklenmezdi
-                        if (++tries < 15 && File.Exists(p) && IsLocked(p)) { t.Interval = TimeSpan.FromSeconds(Math.Min(10, 2 * tries)); return; }
-                        t.Stop();
-                        var added = AddFiles(new[] { p }, null, false);
-                        if (added.Count > 0) Notify(NFetch, Loc.T("t.watchadded", Path.GetFileName(p)));
-                    };
-                    t.Start();
-                }));
+                if (Array.IndexOf(ImageExt, (Path.GetExtension(p) ?? "").ToLowerInvariant()) < 0) return;
+                win.Dispatcher.BeginInvoke(new Action(() => { if (!watchPending.ContainsKey(p)) watchPending[p] = -1; WatchSoon(); }));
             };
             w.Created += h;
             w.Renamed += (s, e) => h(s, e);
+            w.Error += (s, e) => Store.Log("watch: " + folder + ": " + e.GetException().Message);
             watchers.Add(w);
         }
 
@@ -1607,9 +1827,17 @@ namespace Wallpaper3D
             return Math.Max((double)need.Width / s.Width, (double)need.Height / s.Height) > 1.02;
         }
 
+        // bu oturumda derinliği çıkarılamayanlar (yalnızca kullanıcı isteyince yeniden denenir)
+        readonly HashSet<string> depthFailed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> pendingAuto = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // otomatik değişimin beklediği derinlikler
+        int depthFailStreak; DateTime depthFailAt;
+        // art arda üç derinlik hatası: yapay zekâ çalışmıyor demektir (model eksik, engellenmiş); yarım saat yeni görsel indirilmez
+        bool DepthBroken() { return depthFailStreak >= 3 && DateTime.Now - depthFailAt < TimeSpan.FromMinutes(30); }
+
         void EnsureDepth(Item it, bool user)
         {
             if (!File.Exists(it.Path) || HasDepth(it) || it.Preview) return;
+            if (!user && depthFailed.Contains(it.Path)) return;
             if (depthBusy.Contains(it.Path)) { if (user) jobs.Promote(j => j.Item == it && !j.Upscale && !j.Layers); return; }
             depthBusy.Add(it.Path);
             it.Status = Loc.T("b.depth");
@@ -1618,16 +1846,19 @@ namespace Wallpaper3D
 
         // Ön plan / arka plan ayrımı + yapay zekâyla boşluk doldurma (parallax'ta kenar izi kalmasın)
         readonly HashSet<string> layerBusy = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> layerFailed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // bu oturumda hata verenler
         void EnsureLayers(Item it, bool user)
         {
-            if (!Depth.InpaintAvailable || !HasDepth(it) || it.Preview) return;
+            if (!Depth.InpaintAvailable || !HasDepth(it) || it.Preview || layerFailed.Contains(it.Path)) return;
             if (layerBusy.Contains(it.Path)) { if (user) jobs.Promote(j => j.Item == it && j.Layers); return; }
             if (File.Exists(Store.LayerFile(it.Path)) || File.Exists(Store.NoLayerFile(it.Path))) return;
             layerBusy.Add(it.Path);
             jobs.Add(new Job { Item = it, User = user, Layers = true });
         }
 
-        static SD.Bitmap LoadIf(string file) { return File.Exists(file) ? new SD.Bitmap(file) : null; }
+        // yalnızca katman dosyaları için kullanılır: katmanlı paralaks kapalıyken eski önbellek de yüklenmez
+        // (kalan dosyaları açılıştan sonraki temizlik siler, bkz. Store.CacheFiles)
+        static SD.Bitmap LoadIf(string file) { return Depth.LayersOn && File.Exists(file) ? new SD.Bitmap(file) : null; }
 
         void Enhance(Item it)
         {
@@ -1718,10 +1949,17 @@ namespace Wallpaper3D
             if (changed.Count > 0) win.Dispatcher.BeginInvoke(new Action(() => { foreach (var it in changed) AfterSourceChanged(it); }));
         }
 
-        int jobsSinceTrim;
+        int jobsSinceTrim, lastJobDone;
+        bool trimDue;
 
         void JobWorker()
         {
+            jobs.OnIdle = () =>
+            {
+                if (!trimDue || unchecked(Environment.TickCount - lastJobDone) < 20000) return;
+                trimDue = false; jobsSinceTrim = 0;
+                TrimMemory();
+            };
             while (true)
             {
                 // pildeyken arka plan işleri (indirilenler) prize takılana kadar bekler; kullanıcının istedikleri hemen çalışır
@@ -1748,11 +1986,15 @@ namespace Wallpaper3D
                 }
                 catch (Exception ex)
                 {
+                    // Katman işi hata verdiyse (zaman aşımı, bellek, engellenen alt süreç) kalıcı "katmansız" işareti yazılmaz:
+                    // geçici bir hata o görseli sonsuza dek tek katmanlı bırakıyordu. Bu oturumda yeniden denenmez (bkz. layerFailed).
                     error = ex.Message; Store.Log((job.Layers ? "layers " : job.Upscale ? "upscale " : "depth ") + it.Path + ": " + ex.Message);
-                    if (job.Layers) try { File.WriteAllText(Store.NoLayerFile(it.Path), ex.Message); } catch { }
                 }
-                // sıkıştırmalı tam GC her işten sonra değil, kuyruk boşalınca (yüzlerce iş art arda gelince arayüz takılmasın)
-                if (jobs.Count == 0 || ++jobsSinceTrim >= 8) { jobsSinceTrim = 0; TrimMemory(); }
+                // Sıkıştırmalı tam GC bütün iş parçacıklarını (çizim dahil) durdurur. Her işten sonra değil: kuyruk 20 sn boş
+                // kaldıktan sonra (bkz. OnIdle) ya da art arda 8 işte bir yapılır. Eskiden görsel her değiştiğinde derinlik,
+                // katman ve büyütme işlerinin her birinden sonra, tam geçiş sürerken çalışıyordu.
+                trimDue = true; lastJobDone = Environment.TickCount;
+                if (++jobsSinceTrim >= 8) { jobsSinceTrim = 0; trimDue = false; TrimMemory(); }
                 win.Dispatcher.BeginInvoke(new Action(() => OnJobDone(job, error)));
             }
         }
@@ -1763,6 +2005,7 @@ namespace Wallpaper3D
             if (job.Layers)
             {
                 layerBusy.Remove(it.Path);
+                if (error != null) layerFailed.Add(it.Path);
                 if (it.Status == Loc.T("b.depth")) it.Status = null;
                 // katmanlı ya da "katmansız" kararı verildi: geçici (kısık hareketli) görüntüyü son hâliyle değiştir
                 AfterSourceChanged(it);
@@ -1771,8 +2014,24 @@ namespace Wallpaper3D
             if (!job.Upscale) depthBusy.Remove(it.Path);
             it.Status = null;
             if (error != null) Warn(Loc.T(job.Upscale ? "t.enhancefail" : "t.depthfail", error));
-            // derinlik çıkarılamadıysa bekleyen "uygula" isteği de düşer (yoksa düğme sonsuza dek "bekleniyor" kalırdı)
-            if (!job.Upscale && error != null && pendingApply.Remove(it.Path)) ResetApplyButton(Selected);
+            if (!job.Upscale)
+            {
+                if (error == null) { depthFailStreak = 0; depthFailed.Remove(it.Path); }
+                else
+                {
+                    // Derinliği çıkarılamayan görsel bu oturumda bir daha denenmez ve otomatik değişime girmez: yoksa konu
+                    // kipinde "en eski gösterilmemiş görsel" olarak her değişimde yeniden seçilir, duvar kağıdı hiç değişmezdi.
+                    // Art arda sayımı yalnızca yeni bir dosya artırır (aynı bozuk dosyaya üç kez tıklamak indirmeyi durdurmasın).
+                    if (depthFailed.Add(it.Path)) { depthFailStreak++; depthFailAt = DateTime.Now; }
+                    bool auto = pendingAuto.Remove(it.Path);
+                    // bekleyen "uygula" isteği de düşer (yoksa düğme sonsuza dek "bekleniyor" kalırdı)
+                    if (pendingApply.Remove(it.Path))
+                    {
+                        ResetApplyButton(Selected);
+                        if (auto && cfg.LiveOn) { Store.Log("auto: depth failed -> library"); NextFromPool(); }
+                    }
+                }
+            }
             if (job.Upscale && error == null)
             {
                 it.Hd = true;
@@ -1789,11 +2048,13 @@ namespace Wallpaper3D
                 }
                 EnsureLayers(it, job.User);
                 if (Selected == it) { pvPath = null; SetPreviewImage(it); }
-                Item wanting;
+                PendingApply wanting;
                 if (pendingApply.TryGetValue(it.Path, out wanting))
                 {
                     pendingApply.Remove(it.Path);
-                    ApplyItem(it, it.Monitor, true);
+                    pendingAuto.Remove(it.Path);
+                    ApplyItem(it, wanting.Monitor, wanting.User);
+                    if (wanting.Also != null) foreach (int m in wanting.Also) ApplyItem(it, m, wanting.User);
                 }
             }
             if (Selected == it) UpdateDetails();
@@ -1820,7 +2081,7 @@ namespace Wallpaper3D
 
         bool LayersPending(Item it)
         {
-            return it != null && Depth.InpaintAvailable && !File.Exists(Store.LayerFile(it.Path)) && !File.Exists(Store.NoLayerFile(it.Path));
+            return it != null && Depth.InpaintAvailable && !layerFailed.Contains(it.Path) && !File.Exists(Store.LayerFile(it.Path)) && !File.Exists(Store.NoLayerFile(it.Path));
         }
 
         // ================= Masaüstü yazısı =================
@@ -1884,9 +2145,12 @@ namespace Wallpaper3D
             foreach (var i in items) i.IsCurrent = on && cfg.Current.Any(p => string.Equals(p, i.Path, StringComparison.OrdinalIgnoreCase));
         }
 
-        bool EnsureLive()
+        bool EnsureLive(bool user = false)
         {
             if (demo) return false;
+            // az önce kurulamadıysa bekleme süresi dolmadan yeniden denenmez (ekran başına görselde her ekran için ayrı deneme
+            // yapılıp bekleme basamakları atlanıyordu); kullanıcının kendi isteği her zaman denenir
+            if (!user && live == null && liveRetryAt != DateTime.MaxValue && DateTime.Now < liveRetryAt) return false;
             // sağlık denetimi: pencere masaüstünden koptuysa ya da monitör düzeni değiştiyse yeniden bağlan
             if (live != null && live.IsRunning)
             {
@@ -1905,12 +2169,40 @@ namespace Wallpaper3D
                 live = new LiveWallpaper
                 {
                     Invert = cfg.Invert, ShowDepth = showDepth, Fx = cfg.Fx.Clone(), FpsCap = cfg.Fps, QualityMode = cfg.Quality,
-                    PauseOnBattery = cfg.PauseBattery, PauseOnFullscreen = cfg.PauseFull
+                    PauseOnBattery = cfg.PauseBattery, PauseOnFullscreen = cfg.PauseFull, SessionLocked = sessionLocked
                 };
                 live.Start();
+                liveRetryAt = DateTime.MaxValue;
                 return true;
             }
-            catch (Exception ex) { Warn(Loc.T("t.error", ex.Message)); Store.Log("live start failed: " + ex); return false; }
+            catch (Exception ex)
+            {
+                // yarım kalan nesne bırakılır: "var ama çalışmıyor" hâlinde kalırsa hiçbir denetim onu yeniden kurmazdı
+                try { if (live != null) live.Stop(); } catch { }
+                live = null;
+                Store.Log("live start failed: " + ex);
+                LiveFailed(ex.Message, user);
+                return false;
+            }
+        }
+
+        // Canlı duvar kağıdı açık olmalı ama kurulamadı ya da çizim döngüsü hata verdi (Explorer yeniden başlıyor, ekran kartı
+        // sürücüsü sıfırlandı): artan aralıkla yeniden denenir (5 sn, 15 sn, 1 dk, sonra 5 dk'da bir) ve vazgeçilmez.
+        int liveFails;
+        DateTime liveFailAt, liveRetryAt = DateTime.MaxValue;
+        bool liveBooted;
+
+        void LiveFailed(string err, bool user = false)
+        {
+            if (DateTime.Now - liveFailAt > TimeSpan.FromMinutes(15)) liveFails = 0;
+            liveFailAt = DateTime.Now;
+            liveFails++;
+            int wait = liveFails == 1 ? 5 : liveFails == 2 ? 15 : liveFails == 3 ? 60 : 300;
+            liveRetryAt = DateTime.Now.AddSeconds(wait);
+            Store.Log("live: failed (" + err + "), attempt " + liveFails + ", retry in " + wait + " s");
+            // Pencere açıksa (kullanıcı az önce bir şey yaptı) hemen, değilse üçüncü denemede haber verilir: arka plandaki
+            // ilk hatalar çoğu zaman kendiliğinden düzelir.
+            if (user || liveFails == 3 || (liveFails == 1 && win.IsVisible)) Warn(Loc.T("t.error", err));
         }
 
         // monitor: -1 tüm monitörler
@@ -1922,8 +2214,16 @@ namespace Wallpaper3D
             if (it.Preview) { if (user) Toast(Loc.T("t.fetchingfull")); MakeFull(it, x => ApplyItem(x, monitor, user)); return true; }
             if (!HasDepth(it))
             {
+                if (!user && depthFailed.Contains(it.Path)) return false;
+                if (user) { depthFailed.Remove(it.Path); pendingAuto.Remove(it.Path); } else pendingAuto.Add(it.Path);
                 EnsureDepth(it, true);
-                pendingApply[it.Path] = it;
+                DropPendingFor(monitor, user, it.Path);
+                PendingApply old;
+                // aynı görsel için kullanıcının bekleyen isteği varken otomatik istek onun yerine geçmez
+                bool had = pendingApply.TryGetValue(it.Path, out old);
+                if (!(had && old.User && !user))
+                    pendingApply[it.Path] = new PendingApply { It = it, Monitor = monitor, User = user,
+                        Also = had && old.User == user ? AlsoMonitors(monitor, old.Monitor, old.Also) : null };
                 if (user) { Toast(Loc.T("t.queued")); ResetApplyButton(Selected); }
                 Store.Log("apply: queued for depth " + it.Path);
                 return true;
@@ -1931,7 +2231,8 @@ namespace Wallpaper3D
             EnsureLayers(it, true);
             int monCount = WF.Screen.AllScreens.Length;
             if (monitor >= monCount) monitor = -1;
-            if (!EnsureLive()) return false;
+            if (!EnsureLive(user)) return false;
+            if (user) DropPendingFor(monitor, true, null);
             live.CaptionPos = cfg.CaptionOn ? cfg.CaptionPos : 0;
             LoadToLive(live, monitor, it);
 
@@ -2001,32 +2302,43 @@ namespace Wallpaper3D
 
         void ResumeLive()
         {
+            ResumeLiveCore();
+            // Gösterilecek görsel bulunamadıysa (dosyası silinmiş, derinliği çıkmıyor) canlı duvar kağıdı kapalı kalmasın:
+            // beş dakika sonra yeniden bakılır (bkz. UpdateLiveStatus).
+            if (live == null && cfg.LiveOn && liveBooted && !demo && items.Count > 0 && pendingApply.Count == 0 && liveRetryAt == DateTime.MaxValue)
+                liveRetryAt = DateTime.Now.AddMinutes(5);
+        }
+
+        void ResumeLiveCore()
+        {
             var list = new List<Item>();
-            for (int m = 0; m < cfg.Current.Count; m++) list.Add(CurrentItem(m));
-            if (list.Count == 0 || list.All(x => x == null))
+            for (int m = 0; m < cfg.Current.Count; m++) { var c = CurrentItem(m); list.Add(c != null && File.Exists(c.Path) ? c : null); }
+            // ekran sayısı arttıysa ya da bir ekranın görseli artık yoksa (silinmiş dosya) o ekran boş kalmasın.
+            // Yedek görsel listeyi ekran sayısına kırpmadan ÖNCE seçilir: yalnızca çıkarılan ekranın görseli varsa o kullanılır.
+            var fallback = list.FirstOrDefault(x => x != null);
+            int monCount = Math.Max(1, WF.Screen.AllScreens.Length);
+            while (list.Count < monCount) list.Add(null);
+            if (list.Count > monCount) list.RemoveRange(monCount, list.Count - monCount);
+            if (fallback == null)
             {
-                var first = Selected ?? items.FirstOrDefault();
+                var sel = Selected;
+                var first = sel != null && File.Exists(sel.Path) && !sel.Preview ? sel : Pool().FirstOrDefault() ?? sel ?? items.FirstOrDefault();
                 if (first == null) return;
                 ApplyItem(first, -1, false);
                 return;
             }
-            // ekran sayısı arttıysa ya da bir ekranın görseli artık yoksa (silinmiş dosya) o ekran boş kalmasın
-            int monCount = WF.Screen.AllScreens.Length;
-            while (list.Count < monCount) list.Add(null);
-            if (list.Count > monCount) list.RemoveRange(monCount, list.Count - monCount);
-            var fallback = list.First(x => x != null);
             for (int m = 0; m < list.Count; m++) if (list[m] == null) list[m] = fallback;
             bool same = list.All(x => x == list[0]);
             if (same) ApplyItem(list[0], -1, false);
             else for (int m = 0; m < list.Count; m++) if (list[m] != null) ApplyItem(list[m], m, false);
-            RestartRotation();
+            ArmRotation(false);
         }
 
         void StopLive(bool user)
         {
-            pendingApply.Clear();
+            pendingApply.Clear(); pendingAuto.Clear();
             if (live != null) { live.Stop(); live = null; }
-            if (user) cfg.LiveOn = false;
+            if (user) { cfg.LiveOn = false; liveRetryAt = DateTime.MaxValue; }
             var cur = CurrentItem(0);
             if (!demo && cfg.StaticSync && cur != null && File.Exists(cur.Path)) LiveWallpaper.SetStaticWallpaper(SourceOf(cur));
             else if (!demo) LiveWallpaper.SetStaticWallpaper(null);
@@ -2066,8 +2378,32 @@ namespace Wallpaper3D
 
         void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
         {
+            // kilitliyken masaüstü görünmez: çizim durur, otomatik değişim kilit açılana kadar ertelenir
+            if (e.Reason == SessionSwitchReason.SessionLock) win.Dispatcher.BeginInvoke(new Action(() => SetSessionLocked(true)));
             if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect || e.Reason == SessionSwitchReason.SessionLogon)
-                win.Dispatcher.BeginInvoke(new Action(() => ForceReattachSoon("session " + e.Reason)));
+                win.Dispatcher.BeginInvoke(new Action(() => { SetSessionLocked(false); ForceReattachSoon("session " + e.Reason); }));
+        }
+
+        bool sessionLocked;
+        void SetSessionLocked(bool on)
+        {
+            sessionLocked = on;
+            if (live != null) live.SessionLocked = on;
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+        [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr h);
+
+        // Kilit açılma olayı kaçarsa (olay iş parçacığı takıldı, uzak oturum) çizim duraklamış kalmasın: kilit ekranındayken
+        // girdi masaüstü açılamaz; açılabiliyorsa oturum kilitli değildir.
+        void CheckSessionLock()
+        {
+            if (!sessionLocked) return;
+            IntPtr h = OpenInputDesktop(0, false, 0x0001 /*DESKTOP_READOBJECTS*/);
+            if (h == IntPtr.Zero) return;
+            CloseDesktop(h);
+            Store.Log("live: session is not locked (missed unlock event)");
+            SetSessionLocked(false);
         }
 
         // uyanma + kilit açma gibi olaylar art arda gelir: sonuncusundan 4 sn sonra tek bir yeniden bağlanma
@@ -2106,23 +2442,23 @@ namespace Wallpaper3D
             displayTimer.Start();
         }
 
-        int liveFails;
-        DateTime liveFailAt;
-
         void UpdateLiveStatus()
         {
-            if (live != null && !live.IsRunning && live.LastError != null)
+            if (live != null && !live.IsRunning)
             {
-                string err = live.LastError;
-                live.Stop();
+                // çizim döngüsü hata verip durdu (ör. ekran kartı sürücüsü sıfırlandı)
+                string err = live.LastError ?? "stopped";
+                try { live.Stop(); } catch { }
                 live = null;
-                // çizim döngüsü hata verdi (ör. ekran kartı sürücüsü sıfırlandı): 10 dk içinde en çok 3 kez kendiliğinden
-                // yeniden bağlan; yine olmuyorsa kullanıcıya haber ver
-                if (DateTime.Now - liveFailAt > TimeSpan.FromMinutes(10)) liveFails = 0;
-                liveFailAt = DateTime.Now;
-                if (cfg.LiveOn && ++liveFails <= 3) ForceReattachSoon("render error, retry " + liveFails);
-                else Warn(Loc.T("t.error", err));
+                if (cfg.LiveOn) LiveFailed(err); else Warn(Loc.T("t.error", err));
                 RefreshCurrentFlags();
+            }
+            // açık olması gereken canlı duvar kağıdı yoksa masaüstü hazır olunca yeniden kur
+            if (live == null && cfg.LiveOn && liveBooted && !demo && pendingApply.Count == 0 && DateTime.Now >= liveRetryAt && LiveWallpaper.DesktopReady())
+            {
+                liveRetryAt = DateTime.MaxValue;
+                Store.Log("live: retrying");
+                ResumeLive();
             }
             bool on = live != null && live.IsRunning;
             string reason = on ? live.PauseReason : null;
@@ -2152,7 +2488,7 @@ namespace Wallpaper3D
 
         List<Item> Pool()
         {
-            var all = items.Where(i => File.Exists(i.Path) && !i.Preview).ToList();
+            var all = items.Where(i => File.Exists(i.Path) && !i.Preview && !depthFailed.Contains(i.Path)).ToList();
             var list = PoolOf(all, IsNight());
             if (list.Count == 0 && IsNight()) list = PoolOf(all, false);   // gece havuzu boşsa gündüz havuzu
             return list.Count > 0 ? list : all;
@@ -2194,8 +2530,87 @@ namespace Wallpaper3D
             return pool[(idx + 1 + pool.Count) % pool.Count];
         }
 
+        // Zamanlayıcı işinde yakalanmayan tek bir hata o zamanlayıcıyı oturum sonuna kadar susturur (DispatcherTimer bir daha
+        // tetiklenmez; uygulama "sıradaki değişim 14:00" göstermeye devam ederdi). Uzun ömürlü zamanlayıcıların işi korunur.
+        readonly Dictionary<string, DateTime> guardLogged = new Dictionary<string, DateTime>();
+        EventHandler Guard(string name, Action a)
+        {
+            return (s, e) =>
+            {
+                try { a(); }
+                catch (Exception ex)
+                {
+                    // saniyelik zamanlayıcı aynı hatayı her saniye yazmasın: ad başına 10 dakikada bir
+                    DateTime last;
+                    if (guardLogged.TryGetValue(name, out last) && DateTime.Now - last < TimeSpan.FromMinutes(10)) return;
+                    guardLogged[name] = DateTime.Now;
+                    Store.Log("timer " + name + ": " + ex);
+                }
+            };
+        }
+
+        // Masaüstü görünmüyor mu (bütün ekranlar büyütülmüş / tam ekran pencereyle örtülü ya da oturum kilitli)?
+        bool DesktopHidden()
+        {
+            return sessionLocked || (live != null && live.IsRunning && live.PauseReason == "full");
+        }
+
+        // Kimse görmezken değişen görsel boşa gider: indirme, derinlik ve katman işi yapılır, görsel "gösterildi" sayılır
+        // ama görülmez (ölçüm: değişimlerin altıda beşi masaüstü örtülüyken oluyordu). Değişim, masaüstü yeniden
+        // görününce yapılır.
+        bool rotatePostponed;
+        int visibleTicks;
+
+        void RotateTick()
+        {
+            if (live == null || !live.IsRunning) return;
+            if (DesktopHidden())
+            {
+                if (!rotatePostponed) { rotatePostponed = true; visibleTicks = 0; Store.Log("auto: change postponed (desktop not visible)"); }
+                return;
+            }
+            Store.Log("auto: timer");
+            Next();
+            if (DateTime.Now >= nextRotate) RestartRotation();   // Next görsel bulamadan döndüyse süre yine de ilerlesin
+        }
+
+        // saniyede bir: ertelenen değişim, masaüstü 2 sn kesintisiz göründükten sonra yapılır
+        void PostponedChangeTick()
+        {
+            if (!rotatePostponed) return;
+            if (!cfg.AutoRotate || live == null || !live.IsRunning) { rotatePostponed = false; return; }
+            if (DesktopHidden()) { visibleTicks = 0; return; }
+            if (++visibleTicks < 2) return;
+            Store.Log("auto: postponed change now (desktop visible)");
+            Next();
+            rotatePostponed = false;   // görsel yoksa (boş havuz) Next sessizce döner
+            RestartRotation();
+        }
+
+        // Saatte bir (ve bellek 200 MB'tan fazla büyüdüğünde) tanılama satırı: bellek, iş parçacığı, çizim durumu.
+        int healthTicks; long healthLastMb;
+        void LogHealth()
+        {
+            healthTicks++;
+            long priv, ws; int threads, handles;
+            using (var p = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                priv = p.PrivateMemorySize64 / 1048576; ws = p.WorkingSet64 / 1048576; threads = p.Threads.Count; handles = p.HandleCount;
+            }
+            bool jump = healthLastMb > 0 && priv - healthLastMb >= 200;
+            if (healthTicks % 60 != 1 && !jump) return;
+            healthLastMb = priv;
+            bool on = live != null && live.IsRunning;
+            Store.Log(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "health: private {0} MB, working set {1} MB, managed {2} MB, threads {3}, handles {4}, live {5}{6}, items {7}{8}",
+                priv, ws, GC.GetTotalMemory(false) / 1048576, threads, handles,
+                on ? (live.PauseReason ?? "on") : "off", on ? " " + live.AvgFrameMs.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " ms/frame" : "",
+                items.Count, jump ? " (memory jump)" : ""));
+        }
+
         void Next()
         {
+            rotatePostponed = false;   // değişim yapılıyor: ertelenmiş olan geçersiz
             // konu kipinde (gece havuzu dışında) her değişim yeni bir görseldir; olmazsa (çevrimdışı) eskilerden seçilir
             if (FreshMode() && NextFresh()) { historyPos = -1; RestartRotation(); return; }
             NextFromPool();
@@ -2203,6 +2618,7 @@ namespace Wallpaper3D
 
         void NextFromPool()
         {
+            rotatePostponed = false;
             var pool = Pool();
             if (pool.Count == 0) return;
             int monCount = WF.Screen.AllScreens.Length;
@@ -2227,6 +2643,7 @@ namespace Wallpaper3D
         void Previous()
         {
             if (cfg.History.Count < 2) return;
+            rotatePostponed = false;
             if (historyPos < 0) historyPos = cfg.History.Count - 1;
             historyPos = Math.Max(0, historyPos - 1);
             var p = cfg.History[historyPos];
@@ -2235,15 +2652,49 @@ namespace Wallpaper3D
             RestartRotation();
         }
 
-        void RestartRotation()
+        void RestartRotation() { ArmRotation(true); }
+
+        // Sıradaki değişimin zamanı mutlaktır ve ayarlarla birlikte saklanır (cfg.NextChange). Süreyi yalnızca gerçek bir
+        // değişim ya da ayar değişikliği baştan başlatır (reset). Eskiden kilit açma, uykudan dönüş, ekran değişimi,
+        // kitaplığa ekleme ve uygulamanın açılışı da baştan başlatıyordu: 3 saatte bir ya da günde bir değişim, bilgisayarı
+        // o süreden sık kilitleyen ya da kapatan kullanıcıda hiç gerçekleşmiyordu.
+        void ArmRotation(bool reset)
         {
+            // açılışta izlenen klasör taranırken (yeni dosya bulunursa) zamanlayıcı henüz kurulmamıştır; açılış sonunda kurulur
+            if (rotateTimer == null) return;
             rotateTimer.Stop();
-            if (cfg.AutoRotate && items.Count > 1 && !demo)
-            {
-                rotateTimer.Interval = TimeSpan.FromMinutes(Math.Max(1, cfg.IntervalMin));
-                rotateTimer.Start();
-                nextRotate = DateTime.Now.AddMinutes(cfg.IntervalMin);
-            }
+            if (!cfg.AutoRotate || items.Count <= 1 || demo) return;
+            var now = DateTime.Now;
+            bool moved;
+            DateTime due = RotationDue(cfg.NextChange, reset, now, cfg.IntervalMin, out moved);
+            if (moved) { cfg.NextChange = due.Ticks; SaveSoon(); }
+            nextRotate = due;
+            rotateTimer.Interval = RotationWait(due, now);
+            rotateTimer.Start();
+        }
+
+        // Saf karar işlevleri (pencere, saat ve dosya sistemi olmadan sınanır: bkz. Program.cs --logic-test).
+        // Saklanan zaman yoksa, bozuksa ya da bir aralıktan uzaksa (aralık kısaltıldı, saat geri alındı) yeniden kurulur.
+        internal static DateTime RotationDue(long stored, bool reset, DateTime now, int intervalMin, out bool moved)
+        {
+            var span = TimeSpan.FromMinutes(Math.Max(1, intervalMin));
+            DateTime due = stored > 0 && stored <= DateTime.MaxValue.Ticks ? new DateTime(stored) : DateTime.MinValue;
+            moved = reset || due == DateTime.MinValue || due > now + span;
+            return moved ? now + span : due;
+        }
+
+        // Zamanı geçmiş değişim (bilgisayar kapalıydı) açılıştan hemen sonra değil, masaüstü oturduktan sonra yapılır.
+        internal static TimeSpan RotationWait(DateTime due, DateTime now)
+        {
+            var wait = due - now;
+            return wait < TimeSpan.FromSeconds(20) ? TimeSpan.FromSeconds(20) : wait;
+        }
+
+        // Bekleyen bir "uygula" isteğini yeni istek düşürür mü? (monitör -1: hepsi)
+        internal static bool Supersedes(int newMonitor, bool newUser, int oldMonitor, bool oldUser)
+        {
+            if (oldUser && !newUser) return false;
+            return newMonitor == -1 || oldMonitor == -1 || newMonitor == oldMonitor;
         }
 
         void DeleteDownloaded(string path)
@@ -2260,15 +2711,27 @@ namespace Wallpaper3D
         void EnforceDiskLimit()
         {
             long limit = (long)(cfg.DiskGb * 1024 * 1024 * 1024);
+            // İndirilen görsellerin önbellekleri de sayılır: büyütülmüş (HD) kopya çoğu zaman fotoğrafın kendisinden büyüktür,
+            // sayılmayınca "2 GB" sınırı gerçekte iki katına çıkabiliyordu.
+            Func<string, long> full = path =>
+            {
+                long n = 0;
+                foreach (var f in Store.CacheFiles(path).Concat(new[] { path, path + ".meta" }))
+                    try { var fi = new FileInfo(f); if (fi.Exists) n += fi.Length; } catch { }
+                return n;
+            };
             long size = Store.DirSize(Store.DownloadDir);
+            foreach (var i in items) if (i.Source != null) foreach (var f in Store.CacheFiles(i.Path)) try { var fi = new FileInfo(f); if (fi.Exists) size += fi.Length; } catch { }
             if (size <= limit) return;
             var current = new HashSet<string>(cfg.Current.Where(x => x != null), StringComparer.OrdinalIgnoreCase);
-            var victims = items.Where(i => i.Source != null && !i.Favorite && !current.Contains(i.Path)).OrderBy(i => i.AddedTicks).ToList();
+            // sıradaki değişim için hazır bekleyen yeni görseller silinmez: silinirse hemen yeniden indirilir (sonsuz döngü)
+            var next = new HashSet<Item>(Unseen().OrderByDescending(i => i.AddedTicks).Take(FreshNeed() + 1));
+            var victims = items.Where(i => i.Source != null && !i.Favorite && !current.Contains(i.Path) && !next.Contains(i)).OrderBy(i => i.AddedTicks).ToList();
             int removed = 0;
             foreach (var v in victims)
             {
                 if (size <= limit) break;
-                long len = File.Exists(v.Path) ? new FileInfo(v.Path).Length : 0;
+                long len = full(v.Path);
                 DeleteDownloaded(v.Path);
                 items.Remove(v);
                 size -= len;
@@ -2309,6 +2772,8 @@ namespace Wallpaper3D
             {
                 t.Stop();
                 if (layerBusy.Count > 0 || depthBusy.Count > 0) { t.Interval = TimeSpan.FromMinutes(5); t.Start(); return; }
+                // uygulama günlerce açık kalır: temizlik yalnızca açılışta değil, günde bir yinelenir
+                t.Interval = TimeSpan.FromHours(24); t.Start();
                 HashSet<string> keep;
                 try { keep = CacheKeepSet(); } catch { return; }
                 ThreadPool.QueueUserWorkItem(_ =>
@@ -2503,9 +2968,34 @@ namespace Wallpaper3D
             if (it != null) ShowInStudio(it, "all");
         }
         float[] testMouse;
+        public static bool TestAsyncPreview; public bool testSync;   // asyncpv: önizlemeyi gerçek kullanımdaki gibi arka planda yükle; synctest: SyncView sınaması
+        public void TestSearch(string q) { F<RadioButton>("NavLibrary").IsChecked = true; F<TextBox>("SearchBox").Text = q; }
+        public int PreviewLoads;                  // arka planda yüklenip önizlemeye konan görsel sayısı (test)
+
+        // SyncView'u rastgele alt küme ve sıralarla dener: her adımdan sonra liste hedefle birebir aynı olmalı
+        string TestSyncView()
+        {
+            var all = items.ToList();
+            if (all.Count < 4) return "skipped (" + all.Count + " items)";
+            var r = new Random(7);
+            int n = 0, partial = 0;
+            for (int k = 0; k < 400; k++)
+            {
+                var next = all.Where(i => r.Next(100) < (k % 5 == 0 ? 30 : 92)).ToList();
+                if (k % 3 == 0) next = next.OrderBy(i => r.Next()).ToList();                       // tam karışık sıra
+                else if (k % 3 == 1 && next.Count > 2) { var x = next[0]; next.RemoveAt(0); next.Insert(r.Next(next.Count), x); }   // tek öğe yer değiştirdi
+                int before = view.Count(i => next.Contains(i));
+                if (before >= view.Count / 2 && before >= next.Count / 2 && view.Count > 0) partial++;
+                SyncView(next);
+                if (!view.SequenceEqual(next)) return "FAIL at step " + k;
+                n++;
+            }
+            ApplyFilter();
+            return "ok (" + n + " steps, " + partial + " in place)";
+        }
         public void TestMouse(float x, float y) { testMouse = new[] { x, y }; pvDirty = true; }
         public void TestCaption(int pos) { cfg.CaptionOn = pos > 0; if (pos > 0) cfg.CaptionPos = pos; pvPath = null; SetPreviewImage(Selected); }
         public void TestToast(string t) { Toast(t, Loc.T("t.undo"), () => { }); }
-        public string TestState() { var s = Selected; var g = F<ListBox>("TopicGallery").SelectedItem as Item; return string.Format(" studioSel={0} studioPreview={1} galSel={2} libSel={3} status={4}", s == null ? "-" : Path.GetFileName(s.Path), s != null && s.Preview, g == null ? "-" : Path.GetFileName(g.Path), F<ListBox>("LibList").SelectedItem == s && s != null, s == null ? "" : s.Status) + TestFreshState(); }
+        public string TestState() { var s = Selected; var g = F<ListBox>("TopicGallery").SelectedItem as Item; return string.Format(" studioSel={0} studioPreview={1} galSel={2} libSel={3} status={4}", s == null ? "-" : Path.GetFileName(s.Path), s != null && s.Preview, g == null ? "-" : Path.GetFileName(g.Path), F<ListBox>("LibList").SelectedItem == s && s != null, s == null ? "" : s.Status) + TestFreshState() + " pvLoads=" + PreviewLoads + " view=" + view.Count + " items=" + items.Count + (testSync ? " sync=" + TestSyncView() : ""); }
     }
 }

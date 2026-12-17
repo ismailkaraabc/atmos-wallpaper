@@ -1,4 +1,4 @@
-ATMOS WALLPAPER 1.1.1 — THIRD-PARTY NOTICES / ÜÇÜNCÜ TARAF BİLDİRİMLERİ
+ATMOS WALLPAPER 1.2 — THIRD-PARTY NOTICES / ÜÇÜNCÜ TARAF BİLDİRİMLERİ
 =====================================================================
 
 Atmos Wallpaper includes or uses the following third-party components. Each remains under its own license.
@@ -14,8 +14,6 @@ AI MODELS / YAPAY ZEKÂ MODELLERİ (depth\)
                     ONNX export: https://huggingface.co/onnx-community/depth-anything-v2-small
   upscale_x2.onnx   Real-ESRGAN x2plus (Xintao Wang et al.)           BSD 3-Clause License
                     https://github.com/xinntao/Real-ESRGAN
-  lama_fp32.onnx    LaMa — Resolution-robust Large Mask Inpainting    Apache License 2.0
-                    https://github.com/advimman/lama · ONNX export: https://huggingface.co/Carve/LaMa-ONNX
 
 RUNTIME / ÇALIŞMA ZAMANI
   onnxruntime.dll   ONNX Runtime 1.30, Microsoft Corporation         MIT License

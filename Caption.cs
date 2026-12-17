@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -22,7 +22,7 @@ namespace Wallpaper3D
             if (string.IsNullOrEmpty(title) && string.IsNullOrEmpty(credit)) return null;
             float scale = refHeight / 1080f * (size == 0 ? 0.82f : size == 2 ? 1.3f : 1f);
             int maxW = (int)(refHeight * 0.56f);
-            if (!string.IsNullOrEmpty(meta)) meta = Track(meta.ToUpper(CultureInfo.CurrentCulture));
+            if (!string.IsNullOrEmpty(meta)) meta = Track(meta.ToUpperInvariant());   // Türkçe Windows'ta "i" -> "İ" olmasın (RIJKSMUSEUM, "RİJKSMUSEUM" değil)
 
             using (var tf = MakeFont(new[] { "Sitka Display", "Sitka Heading", "Georgia", "Cambria" }, 23f * scale, FontStyle.Italic))
             using (var cf = MakeFont(new[] { "Segoe UI Variable Text", "Segoe UI" }, 13.5f * scale, FontStyle.Regular))

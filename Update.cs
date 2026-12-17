@@ -14,6 +14,20 @@ namespace Wallpaper3D
     // Paket yalnızca bu deponun GitHub sürüm dosyalarından gelebilir. Paket yoksa ya da klasöre yazılamıyorsa yalnızca haber verilir.
     static class Updater
     {
+        // kısa süreli dosya kilitlerinde (virüsten koruma taraması) birkaç kez dener
+        static void Retry(Action a)
+        {
+            for (int i = 0; ; i++)
+            {
+                try { a(); return; }
+                catch (Exception ex)
+                {
+                    if (i >= 4 || !(ex is IOException || ex is UnauthorizedAccessException)) throw;
+                    System.Threading.Thread.Sleep(250);
+                }
+            }
+        }
+
         public const string RepoPath = "/ismailkaraabc/atmos-wallpaper";
         public const string PagePrefix = "https://github.com" + RepoPath;
         public const string PkgPrefix = PagePrefix + "/releases/download/";
@@ -126,18 +140,21 @@ namespace Wallpaper3D
                     {
                         if (!fresh.Contains(name)) continue;
                         string target = Path.Combine(appDir, name), old = target + ".old";
-                        if (File.Exists(old)) File.Delete(old);
-                        if (File.Exists(target)) File.Move(target, old);   // çalışan exe taşınabilir, silinemez
+                        // dosya o an taranıyor (virüsten koruma) ya da kısa süreliğine açık olabilir: birkaç kez denenir
+                        Retry(() => { if (File.Exists(old)) File.Delete(old); });
+                        Retry(() => { if (File.Exists(target)) File.Move(target, old); });   // çalışan exe taşınabilir, silinemez
                         done.Add(name);
-                        File.Move(target + ".new", target);
+                        Retry(() => File.Move(target + ".new", target));
                     }
                 }
                 catch
                 {
+                    // geri al: yarım kalan kurulum uygulamayı açılmaz bırakmasın. Geri alınamayan dosya günlüğe yazılır.
                     foreach (var name in done)
                     {
                         string target = Path.Combine(appDir, name), old = target + ".old";
-                        try { if (File.Exists(old)) { if (File.Exists(target)) File.Delete(target); File.Move(old, target); } } catch { }
+                        try { Retry(() => { if (File.Exists(old)) { if (File.Exists(target)) File.Delete(target); File.Move(old, target); } }); }
+                        catch (Exception ex) { Store.Log("update: could not restore " + name + ": " + ex.Message); }
                     }
                     throw;
                 }
@@ -153,6 +170,23 @@ namespace Wallpaper3D
                     if (k != null && SameDir(k.GetValue("InstallLocation") as string ?? "", appDir)) k.SetValue("DisplayVersion", version);
             }
             catch { }
+        }
+
+        // Artık kullanılmayan paket dosyası (bkz. Depth.LayersOn): 208 MB boşuna yer tutmasın. Yalnızca kayıtlı kurulum
+        // klasöründe silinir; elle açılmış (taşınabilir) bir klasör kullanıcınındır, ona dokunulmaz.
+        public static void RemoveRetired(string appDir)
+        {
+            if (Depth.LayersOn) return;
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(UninstallKey))
+                    if (k == null || !SameDir(k.GetValue("InstallLocation") as string ?? "", appDir)) return;
+                string f = Path.Combine(appDir, "depth", "lama_fp32.onnx");
+                if (!File.Exists(f)) return;
+                File.Delete(f);
+                Store.Log("retired: lama_fp32.onnx removed");
+            }
+            catch (Exception ex) { Store.Log("retired: " + ex.Message); }
         }
 
         // Önceki güncellemeden kalan dosyaları siler (eski sürüm kapandıktan sonra)

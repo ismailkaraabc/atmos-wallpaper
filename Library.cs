@@ -97,6 +97,7 @@ namespace Wallpaper3D
         // ---- otomatik değişim (tek yerden: "Otomatik" sekmesi) ----
         public bool AutoRotate = true, Shuffle = true, PerMonitor;
         public int IntervalMin = 30;
+        public long NextChange;                  // sıradaki otomatik değişimin zamanı (DateTime.Ticks, yerel saat); 0: kurulmadı
         public string AutoSource = "library";   // topics: seçilen konulardan yeni görseller; library: kitaplıktan
         public string LibraryScope = "all";     // all, fav, mine, downloads
         public List<string> AutoTopics = new List<string>();
@@ -145,10 +146,16 @@ namespace Wallpaper3D
         static readonly object logLock = new object();
 
         // Kısa tanı günlüğü (1 MB'ı geçince yenisine başlar)
+        static readonly string homeDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
         public static void Log(string msg)
         {
             try
             {
+                // gizlilik: yol içindeki kullanıcı profili klasörü (kullanıcı adı) günlüğe yazılmaz
+                if (homeDir.Length > 3 && msg != null && msg.IndexOf(homeDir, StringComparison.OrdinalIgnoreCase) >= 0)
+                    msg = System.Text.RegularExpressions.Regex.Replace(msg, System.Text.RegularExpressions.Regex.Escape(homeDir), "~",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                 lock (logLock)
                 {
                     Directory.CreateDirectory(DataDir);
@@ -356,6 +363,9 @@ namespace Wallpaper3D
         public static string[] CacheFiles(string photo)
         {
             string k = Key(photo);
+            // katmanlı paralaks kapalıyken katman dosyaları listede yoktur: temizlik onları sahipsiz sayıp siler
+            if (!Depth.LayersOn)
+                return new[] { System.IO.Path.Combine(DepthDir, k + ".png"), DepthFile(photo), HdFile(photo), ThumbFile(photo) };
             return new[]
             {
                 System.IO.Path.Combine(DepthDir, k + ".png"), DepthFile(photo), LayerFile(photo), BgDepthFile(photo), NoLayerFile(photo),

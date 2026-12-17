@@ -1,7 +1,7 @@
 ﻿# Atmos yayın paketi: derler, dist\Atmos-<sürüm>\ klasörünü kurar, zip'ler, SHA-256 hesaplar,
 # kökteki version.json dosyasını günceller.
-# Kullanım: powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 [-Version 1.1.1]
-param([string]$Version = "1.1.1", [string]$UpdateFrom = "1.0")
+# Kullanım: powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 -Version 1.2
+param([Parameter(Mandatory = $true)][string]$Version, [string]$UpdateFrom = "1.0", [switch]$Force)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
@@ -9,6 +9,16 @@ Set-Location $root
 # 0) uygulamadaki sürüm bu sürümle aynı olmalı (güncelleme denetimi bunu karşılaştırır)
 if ((Get-Content "$root\AtmosApp.cs" -Raw) -notmatch "public static readonly string Version = `"$([Regex]::Escape($Version))`";") {
     throw "AtmosApp.cs içindeki Version `"$Version`" değil — önce onu güncelle" }
+# Program.cs'teki dosya sürümü de aynı olmalı: güncelleme, paketteki Atmos.exe'nin dosya sürümü version.json ile
+# uyuşmazsa paketi reddeder (unutulursa yayınlanan güncelleme hiçbir bilgisayara kurulamaz)
+$v4 = (($Version -split '\.') + @("0", "0", "0"))[0..3] -join "."
+$prog = Get-Content "$root\Program.cs" -Raw
+foreach ($attr in "AssemblyVersion", "AssemblyFileVersion") {
+    if ($prog -notmatch "$attr\(`"$([Regex]::Escape($v4))`"\)") { throw "Program.cs içindeki $attr `"$v4`" değil — önce onu güncelle" } }
+# yayınlanmış bir sürümün paketi yeniden üretilirse SHA-256 değişir ve version.json kurulu kopyaları bozuk pakete yönlendirir
+if ((Test-Path "$root\dist\Atmos-$Version-update.zip") -and -not $Force) {
+    throw "dist\Atmos-$Version-update.zip zaten var. Yayınlanmış bir sürümse sürüm numarasını artır; değilse -Force ver" }
+if (git -C $root status --porcelain) { Write-Warning "Çalışma ağacında kaydedilmemiş değişiklik var: paket hiçbir commit ile birebir eşleşmeyecek" }
 
 # 1) derle (çalışan Atmos.exe kilitli olabileceği için geçici adla)
 & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\build.ps1" "AtmosRelease.exe"
@@ -23,7 +33,8 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 Move-Item "$root\AtmosRelease.exe" "$stage\Atmos.exe" -Force
 # yalnızca çalışma için gerekenler (node.exe / .js / node_modules artık kullanılmıyor)
 New-Item -ItemType Directory -Force "$stage\depth" | Out-Null
-foreach ($f in "onnxruntime.dll", "model.onnx", "lama_fp32.onnx", "upscale_x2.onnx") { Copy-Item "$root\depth\$f" "$stage\depth\$f" }
+# lama_fp32.onnx (208 MB) artık pakette yok: katmanlı paralaks kapalı (bkz. Depth.LayersOn)
+foreach ($f in "onnxruntime.dll", "model.onnx", "upscale_x2.onnx") { Copy-Item "$root\depth\$f" "$stage\depth\$f" }
 Copy-Item "$root\release\BENIOKU.txt" "$stage\BENIOKU.txt"
 Copy-Item "$root\THIRD-PARTY-NOTICES.txt" "$stage\THIRD-PARTY-NOTICES.txt"
 Copy-Item "$root\LICENSE" "$stage\LICENSE.txt"

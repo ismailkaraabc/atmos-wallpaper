@@ -67,6 +67,8 @@ namespace Wallpaper3D
 
         [DllImport(L)] public static extern IntPtr wglCreateContext(IntPtr hdc);
         [DllImport(L)] public static extern bool wglMakeCurrent(IntPtr hdc, IntPtr ctx);
+        [DllImport(L)] public static extern IntPtr wglGetCurrentContext();
+        [DllImport(L)] public static extern IntPtr wglGetCurrentDC();
         [DllImport(L)] public static extern bool wglDeleteContext(IntPtr ctx);
         [DllImport(L, CharSet = CharSet.Ansi)] public static extern IntPtr wglGetProcAddress(string name);
         [DllImport(L)] public static extern void glViewport(int x, int y, int w, int h);
@@ -77,6 +79,8 @@ namespace Wallpaper3D
         [DllImport(L)] public static extern void glDeleteTextures(int n, uint[] tex);
         [DllImport(L)] public static extern void glBindTexture(uint target, uint tex);
         [DllImport(L)] public static extern void glTexImage2D(uint target, int level, int internalFmt, int w, int h, int border, uint fmt, uint type, IntPtr data);
+        [DllImport(L)] public static extern void glTexSubImage2D(uint target, int level, int x, int y, int w, int h, uint fmt, uint type, IntPtr data);
+        [DllImport(L)] public static extern uint glGetError();
         [DllImport(L)] public static extern void glTexParameteri(uint target, uint pname, int v);
         [DllImport(L)] public static extern void glPixelStorei(uint pname, int v);
         [DllImport(L)] public static extern void glBegin(uint mode);
@@ -139,6 +143,26 @@ namespace Wallpaper3D
     // değişmeyen ya da örtülü monitör yeniden hesaplanmaz, yalnızca bu doku pencereye kopyalanır.
     class RenderTarget { public uint Fbo, Tex; public int W, H; }
 
+    // Bir görselin dokulara yüklenmeye hazır hâli (bkz. GLView.Prepare). Photo ve Layer çağırana aittir; Soft ve Depth buraya.
+    class TexSource : IDisposable
+    {
+        public Bitmap Photo, Layer, Soft, Depth;
+        public void Dispose()
+        {
+            if (Soft != null) { Soft.Dispose(); Soft = null; }
+            if (Depth != null) { Depth.Dispose(); Depth = null; }
+        }
+    }
+
+    // Süren bir doku yüklemesi (bkz. GLView.BeginImage / StepImage)
+    class ImageUpload
+    {
+        internal Bitmap[] Maps; internal bool[] Mip; internal uint[] Tex;
+        internal int Index, Row;
+        internal Bitmap Locked; internal BitmapData Data;
+        public GLImage Image;
+    }
+
     // OpenGL ile derinlik-paralaksı çizen sınıf. Oluşturulduğu iş parçacığında kullanılmalıdır.
     class GLView : IDisposable
     {
@@ -169,6 +193,7 @@ namespace Wallpaper3D
         Uniform4fD glUniform4f;
         GetUniformD getU;
         GenD genFb, delFb;
+        UIntD genMip;          // glGenerateMipmap (yoksa null: eski GENERATE_MIPMAP yolu)
         BindD bindFb;
         FbTexD fbTex;
         StatusD fbStatus;
@@ -366,6 +391,7 @@ void main() {
             glUniform3f = Fn<Uniform3fD>("glUniform3f");
             glUniform4f = Fn<Uniform4fD>("glUniform4f");
             try { Fn<SwapIntervalD>("wglSwapIntervalEXT")(1); } catch { }
+            genMip = TryFn<UIntD>("glGenerateMipmap");
 
             try { prog = BuildProgram(true); }
             catch (Exception ex) { Store.Log("shader: gradient sampling unavailable (" + ex.Message.Trim() + ")"); prog = BuildProgram(false); }
@@ -445,9 +471,29 @@ void main() {
             return p;
         }
 
-        public void MakeCurrent() { GL.wglMakeCurrent(hdc, ctx); }
+        // Bağlam bu iş parçacığında zaten geçerliyse wglMakeCurrent çağrılmaz: çağrı GDI kilidini bekler ve başka bir iş
+        // parçacığı o sırada fotoğraf çözüyorsa (GDI+) 100 ms'den uzun takılabilir (ölçüm: görsel değişirken 121 ms).
+        public bool MakeCurrent()
+        {
+            if (GL.wglGetCurrentContext() == ctx && GL.wglGetCurrentDC() == hdc) return true;
+            return GL.wglMakeCurrent(hdc, ctx);
+        }
 
-        static uint Upload(Bitmap b, bool mip)
+        // Sürücü belleği tükendi ya da bağlam düştü mü (sürücü sıfırlanması, ekran kartı değişimi)? Öyleyse hata metni döner;
+        // çağıran bağlamı yeniden kurar. Başka hata kodları (zararsız) yok sayılır.
+        public string FatalError()
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                uint e = GL.glGetError();
+                if (e == 0) return null;
+                if (e == 0x0505) return "OpenGL out of memory";
+                if (e == 0x0507) return "OpenGL context lost";
+            }
+            return null;
+        }
+
+        uint NewTexture(bool mip)
         {
             var t = new uint[1];
             GL.glGenTextures(1, t);
@@ -456,12 +502,21 @@ void main() {
             GL.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, (int)GL.LINEAR);
             GL.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, (int)GL.CLAMP_TO_EDGE);
             GL.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_T, (int)GL.CLAMP_TO_EDGE);
-            if (mip) GL.glTexParameteri(GL.TEXTURE_2D, GL.GENERATE_MIPMAP, 1);
+            // küçültülmüş kopyalar (mipmap): glGenerateMipmap ekran kartında üretir. Eski GENERATE_MIPMAP yolunda sürücü
+            // bunu işlemcide yapıyor (ölçüm: 2208x1472 fotoğrafta 90 ms yerine 21 ms)
+            if (mip && genMip == null) GL.glTexParameteri(GL.TEXTURE_2D, GL.GENERATE_MIPMAP, 1);
             GL.glPixelStorei(GL.UNPACK_ALIGNMENT, 4);
-            var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-            GL.glTexImage2D(GL.TEXTURE_2D, 0, (int)GL.RGBA, b.Width, b.Height, 0, GL.BGRA, GL.UNSIGNED_BYTE, d.Scan0);
-            b.UnlockBits(d);
             return t[0];
+        }
+
+        uint Upload(Bitmap b, bool mip)
+        {
+            uint t = NewTexture(mip);
+            var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try { GL.glTexImage2D(GL.TEXTURE_2D, 0, (int)GL.RGBA, b.Width, b.Height, 0, GL.BGRA, GL.UNSIGNED_BYTE, d.Scan0); }
+            finally { b.UnlockBits(d); }
+            if (mip && genMip != null) genMip(GL.TEXTURE_2D);
+            return t;
         }
 
         // Yumuşak kopya: 1/10'a küçültüp 1/4'e büyütmek geniş, pürüzsüz bir Gauss bulanıklığı verir
@@ -490,18 +545,98 @@ void main() {
             }
         }
 
+        // Yüklemeden önceki işlemci işi (yumuşak kopya, derinlik eteği): GL çağrısı içermez, herhangi bir iş parçacığında
+        // çalışır. Canlı duvar kağıdı bunu görseli yükleyen iş parçacığında yapar; çizim iş parçacığı yalnızca dokuları yükler.
         // layer: RGB doldurulmuş arka plan + A ön plan maskesi; bgDepth: arka plan derinliği (ikisi de isteğe bağlı)
+        public static TexSource Prepare(Bitmap photo, Bitmap depth, Bitmap layer = null, Bitmap bgDepth = null)
+        {
+            var src = new TexSource { Photo = photo, Layer = layer };
+            try
+            {
+                src.Soft = MakeSoft(photo);
+                src.Depth = MergeDepth(depth, layer != null ? bgDepth : null);
+            }
+            catch { src.Dispose(); throw; }
+            return src;
+        }
+
         public GLImage CreateImage(Bitmap photo, Bitmap depth, bool mip, Bitmap layer = null, Bitmap bgDepth = null)
         {
+            using (var src = Prepare(photo, depth, layer, bgDepth))
+            {
+                var up = BeginImage(src);
+                while (!StepImage(up, int.MaxValue)) { }
+                return up.Image;
+            }
+        }
+
+        // Parça parça yükleme: büyük fotoğrafın tek seferde yüklenmesi çizimi onlarca-yüzlerce ms durdurur (4K'da 0,5 sn).
+        // Canlı duvar kağıdı her karenin ardından bir dilim yükler; eski görsel bu sırada akıcı kalır.
+        public ImageUpload BeginImage(TexSource src)
+        {
+            bool layered = src.Layer != null;
+            return new ImageUpload
+            {
+                Maps = layered ? new[] { src.Soft, src.Depth, src.Photo, src.Layer } : new[] { src.Soft, src.Depth, src.Photo },
+                Mip = new[] { true, false, true, true },
+                Tex = new uint[4],
+                Image = new GLImage { Width = src.Photo.Width, Height = src.Photo.Height, Layered = layered }
+            };
+        }
+
+        // En çok maxPixels piksel yükler; görselin tamamı yüklendiyse true döner (Image kullanıma hazırdır).
+        public bool StepImage(ImageUpload u, int maxPixels)
+        {
             MakeCurrent();
-            uint softTex;
-            using (var s = MakeSoft(photo)) softTex = Upload(s, true);
-            uint depthTex;
-            using (var rg = MergeDepth(depth, layer != null ? bgDepth : null)) depthTex = Upload(rg, false);
-            var img = new GLImage { Photo = Upload(photo, true), Depth = depthTex, Soft = softTex, Width = photo.Width, Height = photo.Height };
-            if (layer != null) { img.Bg = Upload(layer, true); img.Layered = true; }
-            else img.Bg = img.Photo;
-            return img;
+            long budget = maxPixels;
+            while (u.Index < u.Maps.Length)
+            {
+                var b = u.Maps[u.Index];
+                bool mip = u.Mip[u.Index];
+                int w = b.Width, h = b.Height;
+                if (u.Locked == null)
+                {
+                    u.Tex[u.Index] = NewTexture(mip);
+                    u.Data = b.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                    u.Locked = b; u.Row = 0;
+                    // eski mipmap yolu her dilimde bütün düzeyleri yeniden üretirdi: orada doku tek seferde yüklenir
+                    if (mip && genMip == null) { GL.glTexImage2D(GL.TEXTURE_2D, 0, (int)GL.RGBA, w, h, 0, GL.BGRA, GL.UNSIGNED_BYTE, u.Data.Scan0); u.Row = h; budget -= (long)w * h; }
+                    else GL.glTexImage2D(GL.TEXTURE_2D, 0, (int)GL.RGBA, w, h, 0, GL.BGRA, GL.UNSIGNED_BYTE, IntPtr.Zero);
+                }
+                else GL.glBindTexture(GL.TEXTURE_2D, u.Tex[u.Index]);
+                if (u.Row < h)
+                {
+                    int rows = (int)Math.Min(h - u.Row, Math.Max(16, budget / w));
+                    GL.glPixelStorei(GL.UNPACK_ALIGNMENT, 4);
+                    GL.glTexSubImage2D(GL.TEXTURE_2D, 0, 0, u.Row, w, rows, GL.BGRA, GL.UNSIGNED_BYTE, new IntPtr(u.Data.Scan0.ToInt64() + (long)u.Row * u.Data.Stride));
+                    u.Row += rows; budget -= (long)w * rows;
+                }
+                if (u.Row >= h)
+                {
+                    b.UnlockBits(u.Data); u.Locked = null; u.Data = null;
+                    if (mip && genMip != null) genMip(GL.TEXTURE_2D);
+                    u.Index++;
+                }
+                if (budget <= 0 && u.Index < u.Maps.Length) return false;
+            }
+            var img = u.Image;
+            if (img.Photo == 0)
+            {
+                img.Soft = u.Tex[0]; img.Depth = u.Tex[1]; img.Photo = u.Tex[2];
+                img.Bg = img.Layered ? u.Tex[3] : img.Photo;
+            }
+            return true;
+        }
+
+        // yarım kalan yüklemeyi bırak (dokular silinir, kilit açılır)
+        public void AbortImage(ImageUpload u)
+        {
+            if (u == null) return;
+            try { if (u.Locked != null) { u.Locked.UnlockBits(u.Data); u.Locked = null; } } catch { }
+            if (u.Image != null && u.Image.Photo != 0) return;   // tamamlandı: dokular artık görsele ait
+            MakeCurrent();
+            foreach (var t in u.Tex) if (t != 0) GL.glDeleteTextures(1, new[] { t });
+            u.Tex = new uint[4];
         }
 
         // Katmanlı: R ön plan derinliği, G arka plan derinliği, B doldurulan bölge. Tek katman: bkz. Skirt.
@@ -876,7 +1011,7 @@ void main() { gl_FragColor = vec4(texture2D(tex, v).rgb, 1.0); }";
             GL.glEnd();
         }
 
-        public void Swap() { W32.SwapBuffers(hdc); }
+        public bool Swap() { return W32.SwapBuffers(hdc); }
 
         public void Dispose()
         {

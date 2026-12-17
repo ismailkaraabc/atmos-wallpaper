@@ -4,7 +4,7 @@ if (-not (Test-Path "$F\csc.exe")) { $F = "$env:WINDIR\Microsoft.NET\Framework\v
 $out = if ($args.Count -gt 0) { $args[0] } else { "Atmos.exe" }
 Set-Location $PSScriptRoot
 if (-not (Test-Path atmos.ico)) { & "$PSScriptRoot\tools\make-icon.ps1" -Out "$PSScriptRoot\atmos.ico" | Out-Null }
-& "$F\csc.exe" /nologo /target:winexe /codepage:65001 /optimize+ /platform:anycpu `
+& "$F\csc.exe" /nologo /target:winexe /codepage:65001 /optimize+ /platform:x64 `
     /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Xaml.dll /r:System.IO.Compression.dll `
     /r:"$F\WPF\PresentationFramework.dll" /r:"$F\WPF\PresentationCore.dll" /r:"$F\WPF\WindowsBase.dll" `
     /resource:Ui.xaml,Atmos.Ui.xaml /resource:Strings.txt,Atmos.Strings.txt /resource:atmos.ico,Atmos.atmos.ico `

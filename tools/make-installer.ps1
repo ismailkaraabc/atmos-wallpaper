@@ -1,6 +1,6 @@
 ﻿# Atmos kurulum dosyası: dist\Atmos-<sürüm>\ klasöründen (önce tools\make-release.ps1) tek bir AtmosSetup-<sürüm>.exe üretir.
 # İçinde: payload.zip (+ SHA-256), Uninstall.exe, logo. Ek araç gerekmez (Windows'taki .NET Framework derleyicisi).
-param([string]$Version = "1.1.1")
+param([string]$Version = "1.2")
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $F = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"

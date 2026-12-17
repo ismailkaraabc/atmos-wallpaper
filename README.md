@@ -33,17 +33,16 @@ The clips on this page are frames drawn by the app's own renderer, not mock-ups.
 ![A photo and its depth map](docs/img/depth-map.webp)
 
 1. [Depth Anything V2 Small](https://github.com/DepthAnything/Depth-Anything-V2) produces a depth map (right, brighter is closer).
-2. If the image has a distinct foreground, [LaMa](https://github.com/advimman/lama) paints the background behind it. Otherwise the image is drawn as a single surface with parallax occlusion mapping.
-3. An OpenGL fragment shader draws the result behind the desktop icons. A 1080p frame takes well under a millisecond on the machine it was developed on.
-4. Optional: [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) sharpens small images.
+2. An OpenGL fragment shader draws the image as a single surface with parallax occlusion mapping, behind the desktop icons. A 1080p frame takes well under a millisecond on the machine it was developed on.
+3. Optional: [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) sharpens small images.
 
 The models run through ONNX Runtime in a child process of `Atmos.exe`. Nothing is uploaded.
 
 ## Install
 
-Download `AtmosSetup-1.1.1.exe` from [Releases](https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest) and run it. It installs per user (no administrator rights) into `%LOCALAPPDATA%\Programs\Atmos` and adds an uninstaller. A portable zip is there too.
+Download `AtmosSetup-1.2.exe` from [Releases](https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest) and run it. It installs per user (no administrator rights) into `%LOCALAPPDATA%\Programs\Atmos` and adds an uninstaller. A portable zip is there too.
 
-The download is about 340 MB because it carries the three AI models. The files are not code-signed, so Windows SmartScreen may warn on first run ("More info" then "Run anyway"). SHA-256 sums are listed on the release page.
+The download is about 160 MB because it carries the two AI models. The files are not code-signed, so Windows SmartScreen may warn on first run ("More info" then "Run anyway"). SHA-256 sums are listed on the release page.
 
 Requirements: Windows 10 or 11 (64-bit) and a graphics card with current drivers.
 
@@ -55,7 +54,7 @@ Atmos is plain C# compiled with the .NET Framework compiler that ships with Wind
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-This writes `Atmos.exe` next to the sources. To run it you also need a `depth` folder beside the exe with `onnxruntime.dll`, `model.onnx`, `lama_fp32.onnx` and `upscale_x2.onnx`. They are too large for the repository. Copy the folder from the portable zip on the release page, or fetch the files from the projects listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). Atmos checks each model against a SHA-256 fingerprint before using it.
+This writes `Atmos.exe` next to the sources. To run it you also need a `depth` folder beside the exe with `onnxruntime.dll`, `model.onnx` and `upscale_x2.onnx`. They are too large for the repository. Copy the folder from the portable zip on the release page, or fetch the files from the projects listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). Atmos checks each model against a SHA-256 fingerprint before using it.
 
 `tools\build-all.ps1` builds the portable zip and the installer into `dist\`.
 
@@ -112,9 +111,9 @@ Windows için canlı derinlik duvar kâğıtları. Atmos durağan bir görseli b
 
 ### Kurulum
 
-[Releases](https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest) sayfasından `AtmosSetup-1.1.1.exe` dosyasını indirip çalıştır. Yönetici izni istemez, `%LOCALAPPDATA%\Programs\Atmos` klasörüne kurulur. Taşınabilir zip de aynı sayfada.
+[Releases](https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest) sayfasından `AtmosSetup-1.2.exe` dosyasını indirip çalıştır. Yönetici izni istemez, `%LOCALAPPDATA%\Programs\Atmos` klasörüne kurulur. Taşınabilir zip de aynı sayfada.
 
-İndirme yaklaşık 340 MB, çünkü üç yapay zekâ modeli içinde geliyor. Dosyalar imzalı değil, bu yüzden Windows SmartScreen ilk açılışta uyarabilir ("Ek bilgi", sonra "Yine de çalıştır"). SHA-256 özetleri sürüm sayfasında yazıyor.
+İndirme yaklaşık 160 MB, çünkü iki yapay zekâ modeli içinde geliyor. Dosyalar imzalı değil, bu yüzden Windows SmartScreen ilk açılışta uyarabilir ("Ek bilgi", sonra "Yine de çalıştır"). SHA-256 özetleri sürüm sayfasında yazıyor.
 
 Gereksinimler: Windows 10 ya da 11 (64 bit) ve sürücüsü güncel bir ekran kartı.
 

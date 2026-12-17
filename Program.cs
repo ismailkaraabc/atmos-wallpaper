@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: System.Reflection.AssemblyTitle("Atmos Wallpaper")]
 [assembly: System.Reflection.AssemblyProduct("Atmos Wallpaper")]
-[assembly: System.Reflection.AssemblyVersion("1.1.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
 
 namespace Wallpaper3D
 {
@@ -128,13 +128,57 @@ namespace Wallpaper3D
                 return 0;
             }
             // --i18n-check <çıktı>: dillerdeki eksik metinleri listeler
+            // --logic-test <çıktı>   saf karar işlevlerinin sınaması; bir beklenti tutmazsa çıkış kodu 1
+            if (args.Length >= 2 && args[0] == "--logic-test")
+            {
+                var res = new List<string>(); int bad = 0;
+                Action<string, bool> ok = (name, cond) => { if (!cond) bad++; res.Add((cond ? "ok   " : "FAIL ") + name); };
+                var t0 = new DateTime(2026, 12, 17, 9, 0, 0);
+                bool moved;
+                DateTime due = AtmosApp.RotationDue(0, false, t0, 180, out moved);
+                ok("rotation: no stored time -> one interval from now", moved && due == t0.AddMinutes(180));
+                long stored = due.Ticks;
+                due = AtmosApp.RotationDue(stored, false, t0.AddMinutes(60), 180, out moved);
+                ok("rotation: unlock after 1 h keeps the deadline", !moved && due == t0.AddMinutes(180));
+                due = AtmosApp.RotationDue(stored, false, t0.AddHours(20), 180, out moved);
+                ok("rotation: overdue after a night off stays due", !moved && due < t0.AddHours(20));
+                ok("rotation: overdue change waits 20 s", AtmosApp.RotationWait(due, t0.AddHours(20)) == TimeSpan.FromSeconds(20));
+                ok("rotation: pending change waits the remainder", AtmosApp.RotationWait(t0.AddMinutes(180), t0.AddMinutes(60)) == TimeSpan.FromMinutes(120));
+                due = AtmosApp.RotationDue(stored, true, t0.AddMinutes(60), 180, out moved);
+                ok("rotation: a real change restarts the interval", moved && due == t0.AddMinutes(240));
+                due = AtmosApp.RotationDue(stored, false, t0.AddMinutes(10), 30, out moved);
+                ok("rotation: shorter interval pulls the deadline in", moved && due == t0.AddMinutes(40));
+                due = AtmosApp.RotationDue(stored, false, t0.AddDays(-2), 180, out moved);
+                ok("rotation: clock set back re-arms", moved && due == t0.AddDays(-2).AddMinutes(180));
+                due = AtmosApp.RotationDue(long.MaxValue, false, t0, 0, out moved);
+                ok("rotation: corrupt stored value and zero interval", moved && due == t0.AddMinutes(1));
+                ok("pending: user request replaces automatic one", AtmosApp.Supersedes(-1, true, -1, false));
+                ok("pending: automatic never replaces user request", !AtmosApp.Supersedes(-1, false, 0, true));
+                ok("pending: other monitor is left alone", !AtmosApp.Supersedes(1, true, 0, true));
+                ok("pending: same monitor is replaced", AtmosApp.Supersedes(0, false, 0, false));
+                ok("pending: all-monitors request replaces one monitor", AtmosApp.Supersedes(-1, true, 1, true));
+                var also = AtmosApp.AlsoMonitors(1, 0, null);
+                ok("pending: same image queued for a second monitor keeps the first", also != null && also.Count == 1 && also[0] == 0);
+                ok("pending: all-monitors request needs no extra monitors", AtmosApp.AlsoMonitors(-1, 0, null) == null && AtmosApp.AlsoMonitors(1, -1, null) == null);
+                also = AtmosApp.AlsoMonitors(0, 2, new List<int> { 0, 1 });
+                ok("pending: third monitor request keeps the other two once", also != null && also.Count == 2 && also.Contains(1) && also.Contains(2));
+                ok("pending: same monitor again adds nothing", AtmosApp.AlsoMonitors(0, 0, null) == null);
+                // katmanlı paralaks kapalıyken model dosyası yerinde dursa bile iş açılmaz, katman önbelleği de korunmaz
+                ok("layers: off means no inpaint job even with the model on disk", Depth.LayersOn || !Depth.InpaintAvailable);
+                string self = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                ok("layers: off means layer caches are not kept", Depth.LayersOn || Array.IndexOf(Store.CacheFiles(self), Store.LayerFile(self)) < 0);
+                ok("layers: depth cache is still kept", Array.IndexOf(Store.CacheFiles(self), Store.DepthFile(self)) >= 0);
+                res.Insert(0, "tests=" + res.Count + " failed=" + bad);
+                File.WriteAllLines(args[1], res, Encoding.UTF8);
+                return bad == 0 ? 0 : 1;
+            }
             if (args.Length >= 2 && args[0] == "--i18n-check")
             {
                 Loc.Load();
                 var miss = Loc.Missing();
                 miss.Insert(0, "keys=" + Loc.Count + " missing=" + miss.Count);
                 File.WriteAllLines(args[1], miss, Encoding.UTF8);
-                return 0;
+                return miss.Count > 1 ? 1 : 0;
             }
             // --frame <foto> <derinlik> <çıktı> <efektler> [zaman] [katman arkaDerinlik]   efektler: kb=,dof=,cam=,mx=,my= (fare konumu -1..1),s= (derinlik gücü 0..1),dil=,ramp= (GLView.DepthDilate/DepthRamp),depth=1 (derinliği göster)
             if (args.Length >= 5 && args[0] == "--frame")
@@ -193,7 +237,7 @@ namespace Wallpaper3D
             {
                 var rects = new List<Rectangle> { new Rectangle(100, 100, 960, 540) };
                 var fx = new FxSettings { Camera = 2 };
-                double sec = 3; int cover = 0, mon = -1; string q = "auto"; bool desktop = false;
+                double sec = 3, change = -1, every = 0; int cover = 0, mon = -1, fpsCap = 0; string q = "auto"; bool desktop = false;
                 foreach (var part in args[4].Split(','))
                 {
                     var kv = part.Split('=');
@@ -212,6 +256,12 @@ namespace Wallpaper3D
                         case "q": q = v; break;
                         case "level": LiveWallpaper.AutoLevel = int.Parse(v); break;
                         case "desktop": desktop = v != "0"; break;   // gerçek masaüstüne, gerçek monitörlerle bağlan (birkaç saniyeliğine)
+                        case "fake": LiveWallpaper.TestFakeCursor = v != "0"; break;   // fareyi oynatmadan fare hareketi (kare zamanlaması ölçümü)
+                        case "hz": LiveWallpaper.TestHz = double.Parse(v, CultureInfo.InvariantCulture); break;   // ekran yenileme hızı varsayımı
+                        case "chunk": LiveWallpaper.UploadChunk = int.Parse(v); break;   // yükleme dilimi (piksel)
+                        case "fps": fpsCap = int.Parse(v); break;
+                        case "every": every = double.Parse(v, CultureInfo.InvariantCulture); break;     // bu aralıkla sürekli yeniden uygula (bellek sızıntısı sınaması)
+                        case "change": change = double.Parse(v, CultureInfo.InvariantCulture); break;   // bu saniyede görseli yeniden uygula (değişim sırasındaki takılma)
                     }
                 }
                 if (desktop)
@@ -237,18 +287,45 @@ namespace Wallpaper3D
                 var f = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = union, TopMost = true, BackColor = Color.Magenta };
                 f.Show();
                 Application.DoEvents();
-                var lw = new LiveWallpaper { TestParent = f.Handle, PauseOnBattery = false, PauseOnFullscreen = false, Fx = fx, QualityMode = q, TestCoverMask = cover, CaptionPos = 0 };
+                var lw = new LiveWallpaper { TestParent = f.Handle, PauseOnBattery = false, PauseOnFullscreen = false, Fx = fx, QualityMode = q, TestCoverMask = cover, CaptionPos = 0, FpsCap = fpsCap };
                 lw.Start();
-                lw.SetImage(mon, Images.LoadCover(args[1], union.Width, union.Height), new Bitmap(args[2]), 0.6f, 0.5f,
-                    args.Length >= 7 ? new Bitmap(args[5]) : null, args.Length >= 7 ? new Bitmap(args[6]) : null);
+                int applied = 0;
+                Action apply = () =>
+                {
+                    // sürekli yeniden uygulamada boyut ve katman değişir (her yükleme aynı dokuları yeniden kullanmasın)
+                    int n = applied++; bool small = every > 0 && n % 3 == 1, layered = args.Length >= 7 && (every <= 0 || n % 2 == 0);
+                    lw.SetImage(mon, Images.LoadCover(args[1], small ? union.Width / 2 : union.Width, small ? union.Height / 2 : union.Height), new Bitmap(args[2]), 0.6f, 0.5f,
+                        layered ? new Bitmap(args[5]) : null, layered ? new Bitmap(args[6]) : null);
+                };
+                apply();
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                while (sw.Elapsed.TotalSeconds < sec && lw.IsRunning) { Application.DoEvents(); System.Threading.Thread.Sleep(15); }
+                // uygulamadaki gibi: çözme ve hazırlık önceden açılmış ayrı bir iş parçacığında (ekran kartı sürücüsü, bağlam
+                // kurulduktan sonra açılan ilk iş parçacığında bir kereliğine ~70 ms takılıyor; ölçümü bozmasın)
+                var go = new System.Threading.AutoResetEvent(false);
+                string applyError = null;
+                new System.Threading.Thread(() => { while (true) { go.WaitOne(); try { LiveWallpaper.TestMark("load begin"); apply(); } catch (Exception ex) { applyError = ex.Message; } } }) { IsBackground = true }.Start();
+                var mem = new List<string>();
+                double nextApply = every, nextMem = 0;
+                while (sw.Elapsed.TotalSeconds < sec && lw.IsRunning)
+                {
+                    Application.DoEvents(); System.Threading.Thread.Sleep(15);
+                    double el = sw.Elapsed.TotalSeconds;
+                    if (change > 0 && el >= change) { change = -1; go.Set(); }
+                    if (every > 0 && el >= nextApply) { nextApply += every; go.Set(); }
+                    if (every > 0 && el >= nextMem)
+                    {
+                        nextMem += sec / 8;
+                        using (var pr = System.Diagnostics.Process.GetCurrentProcess()) mem.Add((pr.PrivateMemorySize64 / 1048576) + "/" + pr.HandleCount + "/" + pr.Threads.Count);
+                    }
+                }
                 using (var bmp = new Bitmap(union.Width, union.Height))
                 {
                     using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(union.Location, Point.Empty, union.Size);
                     bmp.Save(args[3], System.Drawing.Imaging.ImageFormat.Png);
                 }
-                File.WriteAllText(args[3] + ".txt", lw.Stats + " quality=" + lw.Quality + " error=" + (lw.LastError ?? "-") + " placement=" + (lw.CheckPlacement() ?? "ok"));
+                File.WriteAllText(args[3] + ".txt", lw.Stats + " quality=" + lw.Quality + " error=" + (lw.LastError ?? "-") + " placement=" + (lw.CheckPlacement() ?? "ok")
+                    + "\r\n" + LiveWallpaper.TestReport()
+                    + (every > 0 ? "\r\napplied=" + applied + " error=" + (applyError ?? "-") + " private MB/handles/threads: " + string.Join(" ", mem) : ""));
                 lw.Stop();
                 f.Close();
                 return 0;
@@ -286,6 +363,8 @@ namespace Wallpaper3D
             {
                 var tapp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnMainWindowClose };
                 AtmosApp.TestOffscreen = Array.IndexOf(args, "offscreen") >= 0;
+                AtmosApp.TestAsyncPreview = Array.IndexOf(args, "asyncpv") >= 0;
+                if (Array.IndexOf(args, "swrender") >= 0) System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;   // deney: WPF yazılımla çizsin
                 var t = new AtmosApp(tapp, false, true);
                 t.ShowPage(args[1]);
                 for (int i = 3; i < args.Length; i++)
@@ -314,6 +393,9 @@ namespace Wallpaper3D
                     else if (a.StartsWith("papply:")) { var pp = a.Substring(7).Split('@'); int n = int.Parse(pp[0]); var pt = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(int.Parse(pp[1])) }; pt.Tick += (s, e) => { pt.Stop(); t.TestApplyPick(n); }; pt.Start(); }
                     else if (a.StartsWith("pick:")) { var pp = a.Substring(5).Split('@'); int n = int.Parse(pp[0]); var pt = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(pp.Length > 1 ? int.Parse(pp[1]) : 2) }; pt.Tick += (s, e) => { pt.Stop(); t.TestPick(n); }; pt.Start(); }
                     else if (a == "toast") t.TestToast("Toast test");
+                    else if (a == "asyncpv") { }   // kurulmadan önce okunur (aşağıda)
+                    else if (a == "synctest") t.testSync = true;
+                    else if (a.StartsWith("search:")) t.TestSearch(a.Substring(7));
                     else if (a.StartsWith("hide@")) t.TestHideShow(int.Parse(a.Substring(5)));   // n. saniyede pencereyi gizle, 3 sn sonra yeniden göster
                 }
                 string shot = null;
@@ -356,6 +438,7 @@ namespace Wallpaper3D
                 if (inTemp || !Directory.Exists(Path.Combine(baseDir, "depth")))
                 {
                     Store.Log("start refused: " + (inTemp ? "running from a temporary folder" : "depth folder missing") + " (" + baseDir + ")");
+                    Loc.Load();   // metinler yüklenmeden ileti kutusunda anahtarın kendisi ("err.extract") görünüyordu
                     Loc.Set(null);
                     System.Windows.Forms.MessageBox.Show(Loc.T("err.extract"), "Atmos", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information);
                     return 1;
@@ -389,6 +472,8 @@ namespace Wallpaper3D
                     e.Handled = true;
                 };
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => Store.Log("fatal: " + e.ExceptionObject);
+                // tepsi simgesi ve kısayol penceresi Windows Forms'tur: oradaki hata "Devam / Çık" kutusu açmasın, günlüğe yazılsın
+                System.Windows.Forms.Application.ThreadException += (s, e) => Store.Log("unhandled (forms): " + e.Exception);
                 new AtmosApp(app, tray, false);
                 app.Run();
             }

@@ -1,6 +1,6 @@
 # Privacy / Gizlilik
 
-Last updated: 13 December 2026 · Atmos Wallpaper 1.1.1
+Last updated: 18 December 2026 · Atmos Wallpaper 1.2
 
 ## English
 
@@ -10,7 +10,7 @@ Last updated: 13 December 2026 · Atmos Wallpaper 1.1.1
 
 **Updates.** At most once a day Atmos reads `version.json` from this repository (raw.githubusercontent.com) to see whether a new version exists. The request carries no identity, device or usage information and can be turned off in Settings > About. If a newer version exists and "Install updates automatically" is on, Atmos downloads the update package from this repository's GitHub releases (github.com), checks it against the SHA-256 value in `version.json` and replaces its own program files. This can be turned off separately in Settings > About; Atmos then only tells you that a new version is out.
 
-**AI.** The depth, layer and sharpening models run entirely on your computer. Your photos are never uploaded.
+**AI.** The depth and sharpening models run entirely on your computer. Your photos are never uploaded.
 
 **Data stored on your computer.** Settings, the library list, downloaded images, caches and a diagnostic log are stored in `%APPDATA%\Atmos`. The log only records the app's own operations, never window titles or personal content, and is never sent anywhere. Deleting the folder removes everything.
 
@@ -24,7 +24,7 @@ Last updated: 13 December 2026 · Atmos Wallpaper 1.1.1
 
 **Güncellemeler.** Atmos günde en çok bir kez bu depodaki `version.json` dosyasını (raw.githubusercontent.com) okuyarak yeni sürüm olup olmadığına bakar. Bu istek kimlik, cihaz ya da kullanım bilgisi içermez ve Ayarlar > Hakkında bölümünden kapatılabilir. Yeni sürüm varsa ve "Güncellemeleri kendiliğinden kur" açıksa Atmos güncelleme paketini bu deponun GitHub sürümlerinden (github.com) indirir, `version.json` içindeki SHA-256 değeriyle doğrular ve kendi program dosyalarını değiştirir. Bu ayar Ayarlar > Hakkında bölümünden ayrıca kapatılabilir; o zaman Atmos yalnızca yeni sürümün çıktığını haber verir.
 
-**Yapay zekâ.** Derinlik, katman ve netleştirme modelleri tamamen bilgisayarında çalışır. Fotoğrafların hiçbir sunucuya gönderilmez.
+**Yapay zekâ.** Derinlik ve netleştirme modelleri tamamen bilgisayarında çalışır. Fotoğrafların hiçbir sunucuya gönderilmez.
 
 **Bilgisayarında tutulan veriler.** Ayarlar, kitaplık listesi, indirilen görseller, önbellekler ve bir tanı günlüğü `%APPDATA%\Atmos` klasöründe saklanır. Tanı günlüğü yalnızca uygulamanın kendi işlemlerini kaydeder, pencere başlıkları ya da kişisel içerik yazılmaz ve günlük hiçbir yere gönderilmez. Klasörü silerek tüm verileri kaldırabilirsin.
 

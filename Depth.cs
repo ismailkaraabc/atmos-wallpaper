@@ -20,7 +20,13 @@ namespace Wallpaper3D
         const string UpscaleModelSha = "7115ba92e8a1bfa63d68558ef006ef3d91273a068d321b1439f8bb1c9179002c";
         const string InpaintModelSha = "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6";
 
-        public static bool InpaintAvailable { get { return File.Exists(Path.Combine(DepthDir, "lama_fp32.onnx")); } }
+        // 1.2: katmanlı paralaks (ön planı ayır, arkasını LaMa ile doldur) kapalı. Model 208 MB ile paketin
+        // yarısından fazlasıydı, görsellerin ~%18'inde devreye giriyordu ve altı görsellik karşılaştırmada tek katmanlı
+        // çizime açık bir üstünlüğü çıkmadı (kenarda kırpıntı ↔ arka planda esneme). İki sürümdeki katman hatalarının
+        // (bulanık zemin şeridi, eriyen ince nesneler) kaynağı da buydu. Kod duruyor: karar geri alınırsa burası true
+        // yapılır ve model yeniden pakete konur (tools\make-release.ps1).
+        public static readonly bool LayersOn = false;
+        public static bool InpaintAvailable { get { return LayersOn && File.Exists(Path.Combine(DepthDir, "lama_fp32.onnx")); } }
         static readonly Dictionary<string, string> verified = new Dictionary<string, string>();
 
         // Dosya parmak izini doğrular (dosya değişmedikçe sonuç önbellekte tutulur)

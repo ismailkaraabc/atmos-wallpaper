@@ -1,6 +1,6 @@
 ﻿# Tek komutla yayın: uygulama paketi (zip) ve kurulum dosyası. Çıktılar dist klasöründedir; GitHub Releases'e yüklenir.
-# Kullanım: powershell -ExecutionPolicy Bypass -File tools\build-all.ps1 [-Version 1.1.1]
-param([string]$Version = "1.1.1")
+# Kullanım: powershell -ExecutionPolicy Bypass -File tools\build-all.ps1 [-Version 1.2]
+param([string]$Version = "1.2")
 $ErrorActionPreference = "Stop"
 foreach ($s in "make-release.ps1", "make-installer.ps1") {
     Write-Host "== $s"

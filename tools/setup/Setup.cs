@@ -20,8 +20,8 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Atmos Wallpaper")]
 [assembly: AssemblyCompany("yavruetre")]
 [assembly: AssemblyCopyright("© 2026 yavruetre")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace AtmosSetup
 {
@@ -34,9 +34,30 @@ namespace AtmosSetup
     static class Program
     {
         public const string AppName = "Atmos Wallpaper";
-        public const string Version = "1.1.1";
+        public const string Version = "1.2";
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AtmosWallpaper";
         public const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+        // Atmos'un kurulamayacağı klasörler: kaldırma, kurulum klasörünü içindekilerle birlikte siler; sistemin ya da
+        // kullanıcının kendi klasörü (Belgeler, Masaüstü, sürücü kökü…) kurulum klasörü olamaz.
+        public static bool ReservedFolder(string dir)
+        {
+            string[] forbidden = {
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), Environment.GetFolderPath(Environment.SpecialFolder.MyMusic),
+                Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Environment.GetFolderPath(Environment.SpecialFolder.System),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"), Path.GetPathRoot(dir) };
+            return forbidden.Any(f => !string.IsNullOrEmpty(f) && string.Equals(f.TrimEnd('\\'), dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+        }
+
+        // dolu ve Atmos'a ait olmayan klasör (içindekiler kaldırırken silinirdi)
+        public static bool ForeignFolder(string dir)
+        {
+            return Directory.Exists(dir) && Directory.EnumerateFileSystemEntries(dir).Any() && !File.Exists(Path.Combine(dir, "Atmos.exe"));
+        }
 
         [STAThread]
         static int Main(string[] args)
@@ -70,8 +91,15 @@ namespace AtmosSetup
                     string log = Path.Combine(Path.GetTempPath(), "AtmosSetup.log");
                     try
                     {
+                        // sessiz kurulum da pencereli kurulumla aynı denetimden geçer
+                        dir = Path.GetFullPath(dir);
+                        if (ReservedFolder(dir) || ForeignFolder(dir))
+                        {
+                            File.AppendAllText(log, DateTime.Now + " REFUSED: not a dedicated folder: " + dir + Environment.NewLine);
+                            return 2;
+                        }
                         KillAtmos();
-                        Installer.Install(Path.GetFullPath(dir), true, (p, msg) => { });
+                        Installer.Install(dir, true, (p, msg) => { });
                         File.AppendAllText(log, DateTime.Now + " installed to " + dir + Environment.NewLine);
                         return 0;
                     }
@@ -163,13 +191,9 @@ namespace AtmosSetup
             try { dir = Path.GetFullPath(path.Text.Trim()); }
             catch { Warn(S.T("Klasör yolu geçersiz.", "The folder path is not valid.")); return; }
             // kendi sisteminin ya da kullanıcı klasörünün köküne kurulmasın (kaldırırken klasör silinir)
-            string[] forbidden = {
-                Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Path.GetPathRoot(dir) };
-            if (forbidden.Any(f => !string.IsNullOrEmpty(f) && string.Equals(f.TrimEnd('\\'), dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)))
+            if (Program.ReservedFolder(dir))
             { Warn(S.T("Lütfen Atmos için ayrı bir klasör seç (ör. ...\\Atmos).", "Please choose a dedicated folder for Atmos (e.g. ...\\Atmos).")); return; }
-            if (Directory.Exists(dir) && Directory.EnumerateFileSystemEntries(dir).Any() && !File.Exists(Path.Combine(dir, "Atmos.exe")))
+            if (Program.ForeignFolder(dir))
             { Warn(S.T("Bu klasör boş değil. Lütfen boş ya da yeni bir klasör seç.", "This folder is not empty. Please choose an empty or new folder.")); return; }
             if (Program.AtmosRunning())
             {
@@ -386,6 +410,15 @@ namespace AtmosSetup
             try { Registry.CurrentUser.DeleteSubKeyTree(Program.UninstallKey, false); } catch { }
 
             // program klasörü (bu kopya geçici klasörden çalıştığı için doğrudan silinebilir; kilitli dosya için birkaç deneme)
+            if (Program.ReservedFolder(dir))
+            {
+                // eski bir sürümle sistem/kullanıcı klasörünün kendisine kurulmuş: klasör silinmez, yalnızca Atmos'un dosyaları
+                foreach (var f in new[] { "Atmos.exe", "Atmos.exe.old", "Uninstall.exe", "BENIOKU.txt", "THIRD-PARTY-NOTICES.txt", "LICENSE.txt" })
+                    try { File.Delete(Path.Combine(dir, f)); } catch { }
+                foreach (var d in new[] { "depth", "licenses" })
+                    try { Directory.Delete(Path.Combine(dir, d), true); } catch { }
+            }
+            else
             for (int i = 0; i < 10 && Directory.Exists(dir); i++)
             {
                 try { Directory.Delete(dir, true); }
