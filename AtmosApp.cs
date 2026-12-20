@@ -96,7 +96,7 @@ namespace Wallpaper3D
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         static readonly string[] ImageExt = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff" };
-        public static readonly string Version = "1.3";
+        public static readonly string Version = "1.3.1";
         public const string RepoUrl = "https://github.com/ismailkaraabc/atmos-wallpaper";
         // sürüm denetimi: depodaki version.json (yalnızca sürüm numarası okunur)
         public const string VersionUrl = "https://raw.githubusercontent.com/ismailkaraabc/atmos-wallpaper/main/version.json";
@@ -795,6 +795,7 @@ namespace Wallpaper3D
             if (win.WindowState == WindowState.Minimized) win.WindowState = WindowState.Normal;
             FitToScreen();
             win.Activate();
+            FollowCurrent();   // pencere her açıldığında Stüdyo ekrandaki görselle başlar
             pvDirty = true;
         }
 
@@ -2279,6 +2280,8 @@ namespace Wallpaper3D
             live.CaptionPos = cfg.CaptionOn ? cfg.CaptionPos : 0;
             LoadToLive(live, monitor, it);
 
+            // Stüdyo ekrandaki görseli izler; kullanıcı o sırada başka bir görsel üzerinde çalışıyorsa seçimi bozulmaz
+            bool follow = !win.IsVisible || Selected == null || OnScreen(Selected);
             while (cfg.Current.Count < monCount) cfg.Current.Add(null);
             if (cfg.Current.Count > monCount) cfg.Current.RemoveRange(monCount, cfg.Current.Count - monCount);
             for (int m = 0; m < monCount; m++) if (monitor == -1 || monitor == m) cfg.Current[m] = it.Path;
@@ -2296,6 +2299,7 @@ namespace Wallpaper3D
             RefreshCurrentFlags();
             UpdateLiveStatus();
             if (filter == "history") ApplyFilter();
+            if (follow && Selected != it) SelectEverywhere(it);
             Store.Log("apply ok: " + it.Path + " monitor=" + monitor + (user ? " (user)" : ""));
             if (user)
             {

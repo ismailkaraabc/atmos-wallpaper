@@ -9,6 +9,28 @@ using Microsoft.Win32;
 
 namespace Wallpaper3D
 {
+    // Çağıran iş parçacığını monitör başına DPI farkındalığına (v2) alır. Süreç zaten öyleyse etkisizdir.
+    // Süreç farkındalığı başka bir yazılım yüzünden kurulamadıysa (sistem farkındalığında kalır) Windows farklı
+    // ölçekli monitörlerin koordinatlarını büyütülmüş verir; masaüstü penceresi ise Explorer'ın çocuğu olduğu için
+    // gerçek pikselle çizilir: o monitörde görsel büyümüş ve kesik görünür. Monitör okuma, pencere kurma ve çizim
+    // bu yüzden her zaman bu bağlamda yapılır.
+    struct DpiScope : IDisposable
+    {
+        [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+        IntPtr old;
+        public static DpiScope Enter()
+        {
+            var s = new DpiScope();
+            try { s.old = SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch { }
+            return s;
+        }
+        public void Dispose()
+        {
+            if (old != IntPtr.Zero) try { SetThreadDpiAwarenessContext(old); } catch { }
+            old = IntPtr.Zero;
+        }
+    }
+
     // Masaüstü simgelerinin arkasına yerleşen çocuk pencere.
     // Kendi iş parçacığında yaşar: Explorer'ın penceresine bağlı çocuk pencere, iki iş parçacığının girdi kuyruğunu
     // birleştirir. Arayüz iş parçacığı bir an meşgul olsa (görsel yükleme vb.) masaüstünün sağ tık menüsü de beklerdi.
@@ -80,7 +102,9 @@ namespace Wallpaper3D
         // Masaüstündeki yerimiz hâlâ doğru mu? Explorer uykudan dönüşte, oturum açılırken ya da Windows
         // başlangıcında masaüstü katmanlarını yeniden kurabilir: pencere yaşar ama arkada kalır ya da bağı kopar.
         // null: her şey yolunda; "reordered": sıra düzeltildi; başka bir metin: yeniden bağlanmak gerekiyor.
-        public string CheckPlacement()
+        public string CheckPlacement() { using (DpiScope.Enter()) return CheckPlacementCore(); }
+
+        string CheckPlacementCore()
         {
             var h = host;
             if (h == null || h.Handle == IntPtr.Zero || !W32.IsWindow(h.Handle)) return "host destroyed";
@@ -150,10 +174,39 @@ namespace Wallpaper3D
                 foreach (var r in TestScreens) { list.Add(new Mon { Bounds = r, Work = r }); virt = virt.IsEmpty ? r : Rectangle.Union(virt, r); }
                 return list;
             }
-            foreach (var s in Screen.AllScreens) list.Add(new Mon { Bounds = s.Bounds, Work = s.WorkingArea, Primary = s.Primary });
-            virt = SystemInformation.VirtualScreen;
+            // Monitör dikdörtgenleri gerçek pikselle okunur (bkz. DpiScope). Sıra Screen.AllScreens ile aynı kalır:
+            // arayüzdeki monitör numaraları ona göredir.
+            var real = new Dictionary<string, MONITORINFOEX>(StringComparer.OrdinalIgnoreCase);
+            using (DpiScope.Enter())
+            {
+                try
+                {
+                    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr mon, IntPtr dc, ref W32.RECT rc, IntPtr data) =>
+                    {
+                        var mi = new MONITORINFOEX { cbSize = Marshal.SizeOf(typeof(MONITORINFOEX)) };
+                        if (GetMonitorInfo(mon, ref mi) && mi.szDevice != null) real[mi.szDevice] = mi;
+                        return true;
+                    }, IntPtr.Zero);
+                }
+                catch { }
+            }
+            virt = Rectangle.Empty;
+            foreach (var s in Screen.AllScreens)
+            {
+                MONITORINFOEX mi;
+                string dev = (s.DeviceName ?? "").Split('\0')[0];
+                if (real.TryGetValue(dev, out mi))
+                    list.Add(new Mon
+                    {
+                        Bounds = Rectangle.FromLTRB(mi.rcMonitor.Left, mi.rcMonitor.Top, mi.rcMonitor.Right, mi.rcMonitor.Bottom),
+                        Work = Rectangle.FromLTRB(mi.rcWork.Left, mi.rcWork.Top, mi.rcWork.Right, mi.rcWork.Bottom),
+                        Primary = s.Primary
+                    });
+                else list.Add(new Mon { Bounds = s.Bounds, Work = s.WorkingArea, Primary = s.Primary });
+            }
             // sanal ekran her monitörü içermeli (ekran olayları sırasında iki bilgi bir an tutarsız olabilir)
-            foreach (var m in list) virt = Rectangle.Union(virt, m.Bounds);
+            foreach (var m in list) virt = virt.IsEmpty ? m.Bounds : Rectangle.Union(virt, m.Bounds);
+            if (virt.IsEmpty) virt = SystemInformation.VirtualScreen;
             return list;
         }
 
@@ -167,6 +220,16 @@ namespace Wallpaper3D
         }
 
         [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref W32.RECT r, uint flags);
+        delegate bool MonitorEnumProc(IntPtr mon, IntPtr dc, ref W32.RECT rc, IntPtr data);
+        [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorEnumProc cb, IntPtr data);
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct MONITORINFOEX
+        {
+            public int cbSize; public W32.RECT rcMonitor, rcWork; public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice;
+        }
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetMonitorInfoW")] static extern bool GetMonitorInfo(IntPtr mon, ref MONITORINFOEX mi);
+        [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out W32.RECT r);
         [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr mon, int type, out uint x, out uint y);
 
         // günlük için: her monitörün yeri, ölçeği ve çalışma alanı
@@ -224,7 +287,9 @@ namespace Wallpaper3D
         // UI iş parçacığından çağrılır.
         bool closed;   // çizim döngüsü bitti (sync kilidi altında): artık görsel kabul edilmez
 
-        public void Start()
+        public void Start() { using (DpiScope.Enter()) StartCore(); }
+
+        void StartCore()
         {
             if (running) return;
             lock (sync) closed = false;
@@ -258,6 +323,7 @@ namespace Wallpaper3D
             winThread = new Thread(() =>
             {
                 winThreadId = GetCurrentThreadId();
+                DpiScope.Enter();   // pencere gerçek pikselle kurulur; iş parçacığı boyunca geçerli
                 try
                 {
                     created = new DesktopWindow();
@@ -288,7 +354,10 @@ namespace Wallpaper3D
             LastError = null;
             thread = new Thread(RenderLoop) { IsBackground = true, Name = "Atmos render" };
             thread.Start();
-            Store.Log("live start: " + mode + " " + Describe(startMons) + " window " + createdRect.Left + "," + createdRect.Top + " " + (createdRect.Right - createdRect.Left) + "x" + (createdRect.Bottom - createdRect.Top));
+            W32.RECT client;
+            GetClientRect(host.Handle, out client);
+            Store.Log("live start: " + mode + " " + Describe(startMons) + " window " + createdRect.Left + "," + createdRect.Top + " " + (createdRect.Right - createdRect.Left) + "x" + (createdRect.Bottom - createdRect.Top)
+                + " client " + client.Right + "x" + client.Bottom + " virt " + virt.Width + "x" + virt.Height + " forms " + SystemInformation.VirtualScreen.Width + "x" + SystemInformation.VirtualScreen.Height);
         }
 
         public void Stop()
@@ -622,6 +691,7 @@ namespace Wallpaper3D
 
         void RenderLoop()
         {
+            DpiScope.Enter();   // fare konumu ve pencere dikdörtgenleri monitörlerle aynı (gerçek piksel) ölçüde okunur
             GLView view = null;
             var mons = startMons;
             var virt = virtRect;

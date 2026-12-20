@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: System.Reflection.AssemblyTitle("Atmos Wallpaper")]
 [assembly: System.Reflection.AssemblyProduct("Atmos Wallpaper")]
-[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.1.0")]
 
 namespace Wallpaper3D
 {
@@ -29,6 +29,8 @@ namespace Wallpaper3D
             if (!dpiSet) try { Native.SetProcessDPIAware(); } catch { }
 
             // ---- geliştirme / test modları ----
+            // --monitors <çıktı.txt>: canlı çizimin gördüğü monitör düzenini yazar
+            if (args.Length >= 2 && args[0] == "--monitors") { File.WriteAllText(args[1], LiveWallpaper.LayoutSignature() + " | forms " + System.Windows.Forms.SystemInformation.VirtualScreen); return 0; }
             // yapay zekâ alt süreci: Atmos.exe --ort <depth|inpaint|upscale> <giris.bin> <cikis.bin>
             if (args.Length >= 4 && args[0] == "--ort")
                 return Ort.RunJob(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "depth"), args[1], args[2], args[3]);

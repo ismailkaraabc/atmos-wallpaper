@@ -447,6 +447,17 @@ namespace Wallpaper3D
 
         // Keşfet'te seçilen görsel Stüdyo'da da seçili olur (ortak seçim)
         bool syncingSelection;
+        bool OnScreen(Item it) { return it != null && cfg.Current.Any(p => string.Equals(p, it.Path, StringComparison.OrdinalIgnoreCase)); }
+
+        // Stüdyo ve Kitaplık seçimini ekrandaki duvar kağıdına getirir (çok ekranda ilk ekrandaki görsel)
+        void FollowCurrent()
+        {
+            if (live == null || !live.IsRunning || OnScreen(Selected)) return;
+            string p = cfg.Current.FirstOrDefault(c => c != null);
+            var it = p == null ? null : items.FirstOrDefault(i => string.Equals(i.Path, p, StringComparison.OrdinalIgnoreCase));
+            if (it != null) SelectEverywhere(it);
+        }
+
         void SelectEverywhere(Item it)
         {
             if (it == null || syncingSelection) return;
