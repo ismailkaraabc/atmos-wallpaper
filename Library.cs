@@ -381,9 +381,9 @@ namespace Wallpaper3D
         // hareket haritası (Depth.LoadMotion derinliğin yanına yazar)
         public static string MotionFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_m.png"); }
         // katman dosyaları: 2 = iki yüzeyli yöntem (eski _L/_B/_N dosyaları tanınmaz, temizlikte silinir)
-        public static string LayerFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_L2.png"); }
-        public static string BgDepthFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_B2.png"); }
-        public static string NoLayerFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_N2"); }
+        public static string LayerFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_L3.png"); }
+        public static string BgDepthFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_B3.png"); }
+        public static string NoLayerFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_N3"); }
         public static string HdFile(string photo) { return System.IO.Path.Combine(HdDir, Key(photo) + ".png"); }
         public static string ThumbFile(string photo) { return System.IO.Path.Combine(ThumbDir, Key(photo) + ".jpg"); }
 

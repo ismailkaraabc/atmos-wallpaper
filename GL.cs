@@ -332,22 +332,21 @@ vec2 bgHit(vec2 base) {
 // sıçrama, basamağın yan duvarıdır ve atlanır (yoksa kenardaki doku duvar boyunca sündürülürdü). xy: konum, z: bulundu.
 vec3 fgHit(vec2 base) {
     if (parallax < 0.5) return vec3(base, 1.0);
+    // Ön yüzey derinliği (dep.r) maskenin dışına yumuşakça yayılmıştır, basamak içermez: yakından uzağa ilk kesişim
+    // aranır ve iki örnek arasında doğrusal ara değerle yeri bulunur. Sonuç komşu pikseller arasında süreklidir.
     float n = quality > 0.5 ? 32.0 : 22.0;
-    float lo = 0.0, hi = 1.0, found = 0.0, pv = 0.0;
-    bool below = true;
-    for (int i = 0; i <= 32; i++) {
-        float d = 1.0 - float(i) / n;
-        if (d < 0.0) break;
-        float v = texture2D(dep, base + off * (d - focus)).r;
-        bool inside = v >= d;
-        if (i > 0 && inside && !below && abs(v - pv) < 0.05) { lo = d; hi = d + 1.0 / n; found = 1.0; break; }
-        below = inside; pv = v;
+    float d = 1.0, pd = 1.0;
+    float v = texture2D(dep, base + off * (d - focus)).r, pvv = v;
+    for (int i = 0; i < 32; i++) {
+        if (v >= d || d <= 0.0) break;
+        pd = d; pvv = v;
+        d = max(0.0, d - 1.0 / n);
+        v = texture2D(dep, base + off * (d - focus)).r;
     }
-    for (int i = 0; i < 4; i++) {
-        float mid = 0.5 * (lo + hi);
-        if (texture2D(dep, base + off * (mid - focus)).r >= mid) lo = mid; else hi = mid;
-    }
-    return vec3(base + off * (lo - focus), found);
+    float a = v - d, b = pvv - pd;
+    float t = (a - b) != 0.0 ? clamp(a / (a - b), 0.0, 1.0) : 0.0;
+    float hit = mix(d, pd, t);
+    return vec3(base + off * (hit - focus), 1.0);
 }
 
 // alan derinliği (useBg: arka plan katmanı, bulanıklık doldurulmuş arka plandan alınır)

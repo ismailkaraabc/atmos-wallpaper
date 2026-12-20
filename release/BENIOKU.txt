@@ -1,4 +1,4 @@
-ATMOS WALLPAPER 1.3.1 — canlı derinlik duvar kağıtları
+ATMOS WALLPAPER 1.3.2 — canlı derinlik duvar kağıtları
 https://github.com/ismailkaraabc/atmos-wallpaper · X: @yavruetre_tr
 
 BAŞLARKEN
@@ -35,7 +35,7 @@ GİZLİLİK
   Lisans: GPL-3.0, kaynak kod: https://github.com/ismailkaraabc/atmos-wallpaper · Üçüncü taraf lisansları: THIRD-PARTY-NOTICES.txt
 
 
-ATMOS WALLPAPER 1.3.1 — live depth wallpapers (English)
+ATMOS WALLPAPER 1.3.2 — live depth wallpapers (English)
 
 STUDIO AND LIBRARY
   Hover over a look or effect to preview it. Click to apply. Shift-click the preview to focus.

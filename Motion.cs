@@ -322,10 +322,13 @@ namespace Wallpaper3D
                         ws[i] = Math.Max(0, Math.Min(1, (1.3f * S + 8 - t[i]) / (0.3f * S + 2)));     // arka yüzey: açılabilecek şeritte ayrı, sonra söner
                         a0[i] = Math.Max(0, Math.Min(1, (2.8f * S + 12 - t[i]) / (0.3f * S + 2)));    // ön maske: arka şeridin erişemeyeceği derinlikte söner
                     }
-                var a0d = MinMax(ToBytes(a0), W, H, 2, true);
+                // Maske dışarı doğru 4 piksel taşırılır, sonra fotoğrafın kenarına oturtulur. Hareket haritasının kenarı birkaç
+                // piksel basamaklıdır; maske nesnenin içinde kalırsa basamaklar nesnede çentik olarak görünür. Dışarı taşan
+                // ince pay ise nesneyle birlikte kayar ve göze batmaz.
+                var a0d = MinMax(ToBytes(a0), W, H, 4, true);
                 var a0f = new float[n]; for (int i = 0; i < n; i++) a0f[i] = a0d[i] / 255f;
-                var alpha = Guided(I, a0f, W, H, Math.Max(3, W / 320), 1e-3f);
-                for (int i = 0; i < n; i++) alpha[i] = Math.Max(0, Math.Min(1, (alpha[i] - 0.15f) / 0.6f));
+                var alpha = Guided(I, a0f, W, H, Math.Max(5, W / 256), 1e-3f);
+                for (int i = 0; i < n; i++) alpha[i] = Math.Max(0, Math.Min(1, (alpha[i] - 0.2f) / 0.6f));
 
                 var bandB = new byte[n]; for (int i = 0; i < n; i++) bandB[i] = ws[i] > 0 ? (byte)255 : (byte)0;
                 bandB = MinMax(bandB, W, H, 3, true);
@@ -345,11 +348,20 @@ namespace Wallpaper3D
                 var dbs = BoxMean(Db, W, H, 3);
                 for (int i = 0; i < n; i++) if (hole[i] > 0) Db[i] = dbs[i];
                 // ön yüzey derinliği: maskenin içinde hareket haritası, dışında kenardan dışarı uzatılmış
-                var ext = MinMax(M8, W, H, 16, true);
-                var Df = new float[n];
-                for (int i = 0; i < n; i++) Df[i] = Math.Max(M[i], ext[i] / 255f);
-                Df = BoxMean(Df, W, H, 2);
-                for (int i = 0; i < n; i++) if (a0[i] > 0) Df[i] = M[i];
+                // Dışarıda basamak kalmamalı: maskedeki derinlik bütün görüntüye yumuşakça yayılır. Böylece ön yüzey her yerde
+                // süreklidir ve gölgelendirici onu piksel piksel karar vermeden (bulundu / bulunamadı) izleyebilir.
+                var outside = new float[n];
+                for (int i = 0; i < n; i++) outside[i] = a0[i] > 0 ? 0 : 1;
+                // Maskenin içinde kenara doğru hareket haritası yumuşak bir geçişle uzak değere iner; ön yüzey o geçişi
+                // izlerse kenar pikselleri daha az kayar ve kenar basamak basamak buruşur. Kenardaki değer içeriden alınır.
+                var mNear = MinMax(M8, W, H, 4, true);
+                var mIn = new float[n]; for (int i = 0; i < n; i++) mIn[i] = mNear[i] / 255f;
+                var Df = PushPull(mIn, outside, W, H);
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    var sm = BoxMean(Df, W, H, 4);
+                    for (int i = 0; i < n; i++) if (a0[i] <= 0) Df[i] = sm[i];
+                }
 
                 // dolgu rengi
                 var rr = new float[n]; var gg = new float[n]; var bb = new float[n];
