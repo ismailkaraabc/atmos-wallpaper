@@ -15,7 +15,7 @@
     </Style>
     <Style x:Key="Sub" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{DynamicResource SubInk}"/>
-      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontSize" Value="13"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
       <Setter Property="LineHeight" Value="17"/>
     </Style>
@@ -208,7 +208,7 @@
     </Style>
 
     <!-- Renk / seçenek çipi -->
-    <Style x:Key="Chip" TargetType="RadioButton">
+    <Style x:Key="Chip" TargetType="ToggleButton">
       <Setter Property="Foreground" Value="{DynamicResource SubInk}"/>
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="Cursor" Value="Hand"/>
@@ -216,7 +216,7 @@
       <Setter Property="Margin" Value="0,0,6,6"/>
       <Setter Property="Template">
         <Setter.Value>
-          <ControlTemplate TargetType="RadioButton">
+          <ControlTemplate TargetType="ToggleButton">
             <Border x:Name="b" CornerRadius="14" Padding="11,4" BorderBrush="{DynamicResource Line}" BorderThickness="1" Background="Transparent">
               <ContentPresenter/>
             </Border>
@@ -541,9 +541,14 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="b" Width="212" Height="126" CornerRadius="10" Background="{Binding Swatch}" ClipToBounds="True" BorderThickness="2" BorderBrush="Transparent">
+            <Border x:Name="b" CornerRadius="10" Background="{Binding Swatch}" ClipToBounds="True" BorderThickness="2" BorderBrush="Transparent">
               <Grid>
-                <Border CornerRadius="8" Visibility="{Binding CoverVisibility}"><Border.Background><ImageBrush ImageSource="{Binding Cover}" Stretch="UniformToFill"/></Border.Background></Border>
+                <Grid ClipToBounds="True">
+                  <Border x:Name="art" RenderTransformOrigin="0.5,0.5" CornerRadius="8">
+                    <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
+                    <Border.Background><ImageBrush ImageSource="{Binding Cover}" Stretch="UniformToFill"/></Border.Background>
+                  </Border>
+                </Grid>
                 <Border CornerRadius="8">
                   <Border.Background>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
@@ -554,13 +559,23 @@
                 </Border>
                 <Border Width="8" Height="8" CornerRadius="4" Background="{DynamicResource Live}" BorderBrush="White" BorderThickness="1.5" Margin="10" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="{Binding AutoVisibility}"/>
                 <StackPanel VerticalAlignment="Bottom" Margin="12,0,12,10">
-                  <TextBlock Text="{Binding Name}" FontFamily="{StaticResource Display}" FontWeight="SemiBold" FontSize="15" Foreground="White" TextTrimming="CharacterEllipsis"/>
-                  <TextBlock Text="{Binding CountText}" FontSize="11" Foreground="#D0FFFFFF" Margin="0,1,0,0"/>
+                  <TextBlock Text="{Binding Name}" FontFamily="{StaticResource Display}" FontWeight="SemiBold" FontSize="17" Foreground="White" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock Text="{Binding CountText}" FontSize="12" Foreground="#D0FFFFFF" Margin="0,1,0,0"/>
                 </StackPanel>
               </Grid>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                <Trigger.EnterActions><BeginStoryboard><Storyboard>
+                  <DoubleAnimation Storyboard.TargetName="art" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1.075" Duration="0:0:0.65" DecelerationRatio="0.8"/>
+                  <DoubleAnimation Storyboard.TargetName="art" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1.075" Duration="0:0:0.65" DecelerationRatio="0.8"/>
+                </Storyboard></BeginStoryboard></Trigger.EnterActions>
+                <Trigger.ExitActions><BeginStoryboard><Storyboard>
+                  <DoubleAnimation Storyboard.TargetName="art" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.28"/>
+                  <DoubleAnimation Storyboard.TargetName="art" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.28"/>
+                </Storyboard></BeginStoryboard></Trigger.ExitActions>
+              </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
               <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.85"/></Trigger>
             </ControlTemplate.Triggers>
@@ -820,7 +835,13 @@
               <StackPanel Orientation="Horizontal"><TextBlock Text="01" Style="{StaticResource Num}"/><TextBlock Text="{DynamicResource s.sec.thisimage}" Style="{StaticResource Section}"/></StackPanel>
             </DockPanel>
             <TextBlock Text="{DynamicResource s.sec.thisimagehint}" Style="{StaticResource Sub}" Foreground="{DynamicResource Faint}" Margin="0,4,0,0"/>
-            <DockPanel Margin="0,16,0,0">
+            <Border Background="{DynamicResource Surface2}" CornerRadius="9" Padding="10" Margin="0,10,0,0">
+              <StackPanel>
+                <Button x:Name="SceneAuto" Style="{StaticResource Btn}" Content="{DynamicResource s.scene.auto}" HorizontalAlignment="Left"/>
+                <TextBlock x:Name="SceneInfo" Style="{StaticResource Sub}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+            <DockPanel Margin="0,12,0,0">
               <TextBlock x:Name="LblStrength" DockPanel.Dock="Right" Style="{StaticResource Sub}"/>
               <TextBlock Text="{DynamicResource s.depth}" Style="{StaticResource Label}"/>
             </DockPanel>
@@ -830,7 +851,8 @@
               <TextBlock Text="{DynamicResource s.focus}" Style="{StaticResource Label}" ToolTip="{DynamicResource s.tip.focus}"/>
             </DockPanel>
             <Slider x:Name="SldFocus" Minimum="0" Maximum="100" Margin="0,6,0,0"/>
-            <WrapPanel Margin="0,14,0,0">
+            <TextBlock Style="{StaticResource Sub}" Text="{DynamicResource s.scene.pick}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+            <WrapPanel Margin="0,12,0,0">
               <Button x:Name="BtnEnhance" Style="{StaticResource Btn}" Margin="0,0,6,6">
                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8B3;" Style="{StaticResource Glyph}" FontSize="12" Margin="0,0,7,0"/><TextBlock x:Name="EnhanceText" Text="{DynamicResource s.enhance}"/></StackPanel>
               </Button>
@@ -844,6 +866,8 @@
             <!-- buradan aşağısı her görselde geçerli (görsel başına değil) -->
             <StackPanel Orientation="Horizontal"><TextBlock Text="02" Style="{StaticResource Num}"/><TextBlock Text="{DynamicResource s.sec.global}" Style="{StaticResource Section}"/></StackPanel>
             <TextBlock Text="{DynamicResource s.sec.globalhint}" Style="{StaticResource Sub}" Foreground="{DynamicResource Faint}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+            <WrapPanel x:Name="PresetRow" Margin="0,12,0,0"/>
+            <CheckBox x:Name="Adaptive" Style="{StaticResource Switch}" Content="{DynamicResource s.scene.adapt}" Margin="0,9,0,0"/>
             <TextBlock Text="{DynamicResource s.parallax}" Style="{StaticResource Label}" Margin="0,14,0,6"/>
             <Border Style="{StaticResource SegBox}"><WrapPanel x:Name="CameraModes"/></Border>
             <TextBlock Text="Ken Burns" Style="{StaticResource Label}" Margin="0,14,0,6"/>
@@ -853,6 +877,9 @@
             <TextBlock Text="{DynamicResource s.dof}" Style="{StaticResource Label}" Margin="0,16,0,6"/>
             <Border Style="{StaticResource SegBox}"><WrapPanel x:Name="DofModes"/></Border>
             <Slider x:Name="SldDof" Minimum="0" Maximum="1" Margin="0,10,0,0"/>
+            <TextBlock Style="{StaticResource Label}" Text="{DynamicResource s.wx.label}" Margin="0,14,0,6"/>
+            <Border Style="{StaticResource SegBox}"><WrapPanel x:Name="WeatherModes"/></Border>
+            <CheckBox x:Name="Daylight" Style="{StaticResource Switch}" Content="{DynamicResource s.wx.day}" Margin="0,12,0,0"/>
             <Button x:Name="BtnResetFx" Style="{StaticResource Link}" Content="{DynamicResource s.resetfx}" HorizontalAlignment="Left" Margin="0,18,0,0"/>
           </StackPanel>
         </ScrollViewer>
@@ -879,7 +906,8 @@
           <TextBlock Text="{DynamicResource s.lib.lead}" Style="{StaticResource Sub}" FontSize="13" Margin="0,4,0,0" MaxWidth="720" HorizontalAlignment="Left" TextWrapping="Wrap"/>
         </StackPanel>
       </DockPanel>
-      <DockPanel Grid.Row="1" Margin="0,16,0,12">
+      <StackPanel Grid.Row="1" Margin="0,16,0,12">
+      <DockPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
           <Button x:Name="BtnLibStudio" Style="{StaticResource Btn}" Content="{DynamicResource s.menu.studio}" Margin="0,0,8,0" IsEnabled="False"/>
           <Button x:Name="BtnLibApply" Style="{StaticResource AccentBtn}" Padding="16,8" IsEnabled="False">
@@ -896,6 +924,8 @@
           </WrapPanel>
         </Border>
       </DockPanel>
+      <WrapPanel x:Name="VisualFilters" Margin="0,8,0,0"/>
+      </StackPanel>
       <ListBox x:Name="LibList" Grid.Row="2" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource Ink}" IsSynchronizedWithCurrentItem="True"
                ScrollViewer.HorizontalScrollBarVisibility="Disabled" ItemContainerStyle="{StaticResource Thumb}"
                ItemTemplate="{StaticResource ThumbTemplate}" ItemsPanel="{StaticResource WrapItems}" AllowDrop="True">
@@ -1157,7 +1187,8 @@
         <Border Style="{StaticResource Card}">
           <StackPanel>
             <TextBlock Text="{DynamicResource s.set.ai}" Style="{StaticResource Section}"/>
-            <CheckBox x:Name="SetAutoEnhance" Style="{StaticResource Switch}" Content="{DynamicResource s.set.autoenhance}" Margin="0,14,0,0"/>
+            <CheckBox x:Name="LayerToggle" Style="{StaticResource Switch}" Content="{DynamicResource s.scene.layers}" Margin="0,14,0,0"/>
+              <CheckBox x:Name="SetAutoEnhance" Style="{StaticResource Switch}" Content="{DynamicResource s.set.autoenhance}" Margin="0,14,0,0"/>
             <TextBlock x:Name="AiInfo" Style="{StaticResource Sub}" Margin="0,8,0,0"/>
           </StackPanel>
         </Border>

@@ -98,6 +98,7 @@ namespace Wallpaper3D
     // Bir fotoğraf + derinlik haritası (+ yumuşatılmış kopya) (GPU dokuları)
     class GLImage
     {
+        public SceneProfile Scene;
         public uint Photo, Depth, Soft, Bg;
         public bool Layered;               // ön plan ayrıldı + arka plan dolduruldu
         public bool Provisional;           // katmanlar henüz hazır değil: kenar izi görünmesin diye hareket kısılır
@@ -111,6 +112,10 @@ namespace Wallpaper3D
     // 3.2: hava durumu, ışık, renk havası ve film efektleri sadelik için kaldırıldı.
     class FxSettings
     {
+        public bool Adaptive;
+        public bool Perspective;
+        public int Atmosphere;
+        public bool Daylight;
         public int Camera = 1;           // 0 kapalı, 1 fare, 2 süzülme, 3 fare + süzülme
         public int KenBurns;             // 0 kapalı, 1 yavaş, 2 belgesel, 3 canlı
         public int Dof;                  // 0 kapalı, 1 tilt-shift, 2 sinematik, 3 rüya
@@ -121,7 +126,7 @@ namespace Wallpaper3D
 
         // sürekli kare gerektiren (animasyonlu) ayar var mı?
         [System.Web.Script.Serialization.ScriptIgnore]
-        public bool Animated { get { return KenBurns > 0 || Camera >= 2; } }
+        public bool Animated { get { return KenBurns > 0 || Camera >= 2 || Atmosphere > 0; } }
 
         public FxSettings Clone() { return (FxSettings)MemberwiseClone(); }
     }
@@ -129,6 +134,7 @@ namespace Wallpaper3D
     // Tek karede çizim parametreleri
     class RenderFrame
     {
+        public float OffsetX, OffsetY;
         public float MX, MY;             // yumuşatılmış paralaks konumu -1..1
         public float Alpha = 1f;
         public bool ShowDepth, Plain;    // Plain: efektsiz karşılaştırma
@@ -146,6 +152,7 @@ namespace Wallpaper3D
     // Bir görselin dokulara yüklenmeye hazır hâli (bkz. GLView.Prepare). Photo ve Layer çağırana aittir; Soft ve Depth buraya.
     class TexSource : IDisposable
     {
+        public SceneProfile Scene;
         public Bitmap Photo, Layer, Soft, Depth;
         public void Dispose()
         {
@@ -226,6 +233,8 @@ uniform float alpha;
 uniform float mode;
 uniform vec2 texSize;
 uniform float parallax;
+uniform float perspectiveAmount;
+uniform vec4 climate; // mode, seconds, aspect, twilight
 uniform float quality;
 uniform vec3 dof;           // x: tür, y: miktar, z: tilt-shift merkezi
 uniform sampler2D cap;      // masaüstü yazısı (eser adı + sahibi)
@@ -301,6 +310,46 @@ vec2 pom(vec2 base, float ch) {
     return mix(q, prevQ, t);
 }
 
+// Arka yüzey (dep.g): uzaktan yakına ilk kesişim. Yakından taranırsa ışın, nesnenin iç tarafındaki basamağa takılır
+// ve kenarda tarak gibi çizgiler oluşur.
+vec2 bgHit(vec2 base) {
+    if (parallax < 0.5) return base;
+    float n = quality > 0.5 ? 20.0 : 14.0;
+    float lo = 0.0, hi = 1.0;
+    for (int i = 0; i <= 20; i++) {
+        float d = float(i) / n;
+        if (d > 1.0) break;
+        if (texture2D(dep, base + off * (d - focus)).g <= d) { hi = d; lo = max(0.0, d - 1.0 / n); break; }
+    }
+    for (int i = 0; i < 4; i++) {
+        float mid = 0.5 * (lo + hi);
+        if (texture2D(dep, base + off * (mid - focus)).g <= mid) hi = mid; else lo = mid;
+    }
+    return base + off * (hi - focus);
+}
+
+// Ön yüzey (dep.r): yakından uzağa ilk kesişim. Kesişim yalnızca derinlik iki örnek arasında sıçramıyorsa sayılır;
+// sıçrama, basamağın yan duvarıdır ve atlanır (yoksa kenardaki doku duvar boyunca sündürülürdü). xy: konum, z: bulundu.
+vec3 fgHit(vec2 base) {
+    if (parallax < 0.5) return vec3(base, 1.0);
+    float n = quality > 0.5 ? 32.0 : 22.0;
+    float lo = 0.0, hi = 1.0, found = 0.0, pv = 0.0;
+    bool below = true;
+    for (int i = 0; i <= 32; i++) {
+        float d = 1.0 - float(i) / n;
+        if (d < 0.0) break;
+        float v = texture2D(dep, base + off * (d - focus)).r;
+        bool inside = v >= d;
+        if (i > 0 && inside && !below && abs(v - pv) < 0.05) { lo = d; hi = d + 1.0 / n; found = 1.0; break; }
+        below = inside; pv = v;
+    }
+    for (int i = 0; i < 4; i++) {
+        float mid = 0.5 * (lo + hi);
+        if (texture2D(dep, base + off * (mid - focus)).r >= mid) lo = mid; else hi = mid;
+    }
+    return vec3(base + off * (lo - focus), found);
+}
+
 // alan derinliği (useBg: arka plan katmanı, bulanıklık doldurulmuş arka plandan alınır)
 vec3 shade(vec3 c, vec2 p, float sd, vec2 suv, float useBg) {
     if (dof.x > 0.5) {
@@ -319,9 +368,34 @@ vec3 shade(vec3 c, vec2 p, float sd, vec2 suv, float useBg) {
     return c;
 }
 
+float hashCell(vec2 p) {
+    vec3 h = fract(vec3(p.xyx) * vec3(.1031,.1030,.0973));
+    h += dot(h,h.yzx+33.33);
+    return fract((h.x+h.y)*h.z);
+}
+float precipitation(vec2 uv, float t, float scale, float snow) {
+    vec2 p = uv * scale;
+    p.x -= p.y * mix(-0.18,0.08,snow);
+    p.y -= t * mix(19.0,1.12,snow);
+    vec2 id = floor(p);
+    float seed = hashCell(id);
+    vec2 q = fract(p)-vec2(0.23+seed*0.54,0.5);
+    q.x += snow*0.16*sin(t*1.1+seed*53.0);
+    q.y *= mix(.08,1.0,snow);
+    float r = mix(.015,.045,snow) * (.6+.4*seed);
+    return (1.0-smoothstep(.12*r,r,length(q))) * smoothstep(.52,.95,seed);
+}
 void main() {
     vec2 suv = vec2(v.x, 1.0 - v.y);
-    vec2 base = (suv - 0.5) * scl + 0.5 + ctr;
+    vec2 ray = suv - 0.5;
+    // Gentle off-axis perspective. Only contract the image plane so corners remain covered.
+    if (perspectiveAmount > 0.5 && mode > -0.5) ray /= 1.0 + max(0.0, length(off)*0.72 + dot(ray,off));
+    vec2 base = ray * scl + 0.5 + ctr;
+    float t = climate.y;
+    if (climate.x == 4.0) {
+        float a = (1.0-smoothstep(.65,.95,texture2D(dep,base).r))*smoothstep(0.55,0.85,suv.y) * (1.0-smoothstep(0.94,1.0,suv.y));
+        base.y += scl.y*a*0.0013*(sin(165.0*suv.y+7.0*suv.x+t*1.9)+0.48*sin(305.0*suv.y-11.0*suv.x-t*2.4));
+    }
 #ifdef GRAD
     gdx = dFdx(base); gdy = dFdy(base);
 #endif
@@ -330,24 +404,44 @@ void main() {
 
     vec3 c; float sd; vec2 pb;
     if (layered > 0.5) {
-        // arka plan: ön plan çıkarılıp doldurulmuş görüntü, kendi sürekli derinliğiyle
-        pb = pom(base, 1.0);
-        // Doldurulmuş arka plan düşük çözünürlüklüdür: yalnızca gerçekten doldurulan bölgede (dep.b) kullanılır,
+        // arka yüzey: ön nesneler çıkarılıp arkası doldurulmuş görüntü
+        pb = bgHit(base);
+        // Doldurulmuş arka plan düşük çözünürlüklüdür: yalnızca gerçekten doldurulan şeritte (dep.b) kullanılır,
         // geri kalan her yerde tam çözünürlüklü fotoğraf (dışarıdaki her piksel zaten fotoğrafın aynısıdır).
         vec4 dpb = texture2D(dep, pb);
         float fillW = dpb.b;
         vec3 bgc = fillW > 0.001 ? mix(sharpSample(tex, pb), TEX(bgt, pb).rgb, fillW) : sharpSample(tex, pb);
         c = shade(bgc, pb, dpb.g, suv, 1.0);
-        // ön plan: kendi derinliğine göre kayan katman (sabit nokta yinelemesi)
-        vec2 pf = base;
-        for (int i = 0; i < 6; i++) pf = base + off * (texture2D(dep, pf).r - focus);
-        float fa = TEX(bgt, pf).a;
-        vec3 cf = shade(sharpSample(tex, pf), pf, texture2D(dep, pf).r, suv, 0.0);
-        c = mix(c, cf, fa);
+        // ön yüzey: kendi derinliğiyle tek parça kayan katman
+        vec3 fh = fgHit(base);
+        vec2 pf = fh.xy;
+        float fa = TEX(bgt, pf).a * fh.z;
+        if (fa > 0.001) {
+            vec3 cf = shade(sharpSample(tex, pf), pf, texture2D(dep, pf).r, suv, 0.0);
+            c = mix(c, cf, fa);
+        }
+        float travel = length((pf-pb)*texSize);
+        if (travel < 1.5 && dof.x < .5)
+            c = mix(sharpSample(tex,pb),c,smoothstep(0.0,1.5,travel));
     } else {
         pb = pom(base, 0.0);
         c = shade(sharpSample(tex, pb), pb, texture2D(dep, pb).r, suv, 0.0);
     }
+    if (climate.x > 0.5 && climate.x < 2.5) {
+        vec2 uv = suv * vec2(climate.z,1.0);
+        float snow = step(1.5,climate.x);
+        float s = precipitation(uv,t,24.0,snow)*0.52;
+        if (quality > .5) s += precipitation(uv,t*.71+8.2,41.0,snow)*.32;
+        c = mix(c, vec3(.88,.94,1.0),s);
+    }
+    if (climate.x == 3.0 || climate.x == 5.0) {
+        float z = texture2D(dep,pb).r;
+        vec2 p = vec2(suv.x*climate.z-t*.015,suv.y);
+        float haze = .46+.22*sin(p.x*5.0+p.y*7.0)+.16*sin(p.y*17.0+sin(p.x*9.0)+t*.09)+.12*sin(p.x*14.0-p.y*23.0);
+        float amount = climate.x == 3.0 ? .08+.30*haze : .42*smoothstep(.33,.85,haze)*(1.0-smoothstep(.12,.53,p.y));
+        c = mix(c,vec3(.84,.88,.92),amount*(1.0-smoothstep(.08,.84,z)));
+    }
+    c *= mix(vec3(1.0),vec3(.68,.74,.86),climate.w);
     if (capOn > 0.5 && suv.x >= capR.x && suv.x <= capR.z && suv.y >= capR.y && suv.y <= capR.w) {
         // r: yazı kapsaması, g: yazı parlaklığı, b: vurgu çizgisi, a: cam plaka
         vec4 m = texture2D(cap, (suv - capR.xy) / (capR.zw - capR.xy));
@@ -554,7 +648,12 @@ void main() {
             try
             {
                 src.Soft = MakeSoft(photo);
-                src.Depth = MergeDepth(depth, layer != null ? bgDepth : null);
+                src.Depth = MergeDepth(depth, layer != null ? bgDepth : null, out src.Scene);
+                if (src.Layer != null && bgDepth == null)
+                {
+                    src.Layer.Dispose();
+                    src.Layer = null;
+                }
             }
             catch { src.Dispose(); throw; }
             return src;
@@ -580,7 +679,7 @@ void main() {
                 Maps = layered ? new[] { src.Soft, src.Depth, src.Photo, src.Layer } : new[] { src.Soft, src.Depth, src.Photo },
                 Mip = new[] { true, false, true, true },
                 Tex = new uint[4],
-                Image = new GLImage { Width = src.Photo.Width, Height = src.Photo.Height, Layered = layered }
+                Image = new GLImage { Scene = src.Scene, Width = src.Photo.Width, Height = src.Photo.Height, Layered = layered }
             };
         }
 
@@ -640,13 +739,14 @@ void main() {
         }
 
         // Katmanlı: R ön plan derinliği, G arka plan derinliği, B doldurulan bölge. Tek katman: bkz. Skirt.
-        static Bitmap MergeDepth(Bitmap depth, Bitmap bgDepth)
+        static Bitmap MergeDepth(Bitmap depth, Bitmap bgDepth, out SceneProfile scene)
         {
             int w = depth.Width, h = depth.Height;
             var o = new Bitmap(w, h, PixelFormat.Format32bppArgb);
             var src = new int[w * h];
             var d = depth.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             Marshal.Copy(d.Scan0, src, 0, src.Length); depth.UnlockBits(d);
+            scene = new SceneProfile(src, w, h);
             int[] bg = null;
             if (bgDepth != null)
             {
@@ -657,7 +757,7 @@ void main() {
                     Marshal.Copy(bd.Scan0, bg, 0, bg.Length); r.UnlockBits(bd);
                 }
             }
-            var px = bg == null ? Skirt(src, w, h) : new int[w * h];
+            var px = bg == null ? Skirt(src, w, h, scene.FineDetail) : new int[w * h];
             if (bg != null)
                 for (int i = 0; i < px.Length; i++)
                 {
@@ -681,11 +781,17 @@ void main() {
         // Oranlar derinlik haritasının genişliğine göredir (1280 px'te 6 px + 30 px).
         public static float DepthDilate = 0.005f, DepthRamp = 0.024f;
 
-        static int[] Skirt(int[] argb, int w, int h)
+        static int[] Skirt(int[] argb, int w, int h, bool fineDetail)
         {
             var d = new byte[w * h];
             for (int i = 0; i < d.Length; i++) d[i] = (byte)((argb[i] >> 16) & 255);
+            // Thin, intersecting contours tear when displaced as independent cutouts.
+            if (fineDetail) {
+                int radius = Math.Max(1, Math.Min(w,h)/50);
+                d = BoxBlur(BoxBlur(d,w,h,radius),w,h,radius);
+            }
             int r1 = (int)Math.Round(w * DepthDilate), r2 = (int)Math.Round(w * DepthRamp / 2);
+            if (fineDetail) r1 = r2 = 0;
             var core = r1 > 0 ? MaxFilter(d, w, h, r1) : d;
             var px = new int[w * h];
             if (r2 < 1)
@@ -930,10 +1036,14 @@ void main() { gl_FragColor = vec4(texture2D(tex, v).rgb, 1.0); }";
             float imgA = (float)img.Width / img.Height, scrA = (float)vw / vh;
             float sx = 1, sy = 1;
             if (imgA > scrA) sx = scrA / imgA; else sy = imgA / scrA;
-            k = f.Fx.Parallax && !f.Plain ? 0.008f + 0.028f * img.Strength : 0f;
+            k = f.Fx.Parallax && !f.Plain ? Depth.LayerTravel * Math.Max(0f, Math.Min(1f, img.Strength)) : 0f;
+            if (f.Fx.Adaptive && img.Scene != null) k *= img.Scene.Strength / 74f;
+            else if (img.Scene != null && img.Scene.FineDetail) k *= .42f;
             if (img.Provisional) k *= 0.35f;
             float m = k * Math.Max(img.Focus, 1 - img.Focus);
-            float z = k > 0 ? 1f / (1f + 2.2f * m) : 1f;
+            // Pixel travel is equal along both axes. Include combined mouse + drift peaks.
+            float extent = Math.Max(f.Fx.Camera == 3 ? 1.12f : 1f, scrA);
+            float z = k > 0 ? 1f / (1f + 2.04f * m * extent) : 1f;
             sclX = sx * z; sclY = sy * z;
             ctrX = 0; ctrY = 0;
             if (f.Fx.KenBurns > 0 && !f.Plain)
@@ -975,9 +1085,13 @@ void main() { gl_FragColor = vec4(texture2D(tex, v).rgb, 1.0); }";
             glUniform2f(U("scl"), sclX, sclY);
             glUniform2f(U("ctr"), ctrX, ctrY);
             float ox = k * mx * sclX, oy = k * my * sclY * scrA;
+            f.OffsetX = ox; f.OffsetY = oy;
             glUniform2f(U("off"), ox, oy);
             double ol = Math.Sqrt((double)ox * img.Width * ox * img.Width + (double)oy * img.Height * oy * img.Height);
             glUniform2f(U("offn"), ol > 1e-6 ? (float)(ox * img.Width / ol) : 0f, ol > 1e-6 ? (float)(oy * img.Height / ol) : 0f);
+            float dusk = fx.Daylight ? (float)Math.Max(0, Math.Min(1, 0.5 + Math.Cos(DateTime.Now.TimeOfDay.TotalHours * Math.PI / 12))) : 0;
+            glUniform1f(U("perspectiveAmount"), fx.Perspective ? 1f : 0f);
+            glUniform4f(U("climate"), f.Plain || f.ShowDepth ? 0f : fx.Atmosphere, (float)(f.Time % 86400), scrA, dusk);
             glUniform1f(U("focus"), img.Focus);
             glUniform1f(U("alpha"), f.Alpha);
             glUniform1f(U("mode"), f.Plain ? -1f : f.ShowDepth ? 1f : 0f);

@@ -11,7 +11,7 @@ namespace Wallpaper3D
 {
     // Depth Anything V2 (ONNX) ile fotoğrafın derinlik haritasını çıkarır. Modeller ONNX Runtime ile,
     // Atmos.exe'nin kendi alt sürecinde (--ort) çalışır; ek çalışma zamanı gerekmez.
-    static class Depth
+    static partial class Depth
     {
         static string DepthDir { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "depth"); } }
 
@@ -20,12 +20,8 @@ namespace Wallpaper3D
         const string UpscaleModelSha = "7115ba92e8a1bfa63d68558ef006ef3d91273a068d321b1439f8bb1c9179002c";
         const string InpaintModelSha = "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6";
 
-        // 1.2: katmanlı paralaks (ön planı ayır, arkasını LaMa ile doldur) kapalı. Model 208 MB ile paketin
-        // yarısından fazlasıydı, görsellerin ~%18'inde devreye giriyordu ve altı görsellik karşılaştırmada tek katmanlı
-        // çizime açık bir üstünlüğü çıkmadı (kenarda kırpıntı ↔ arka planda esneme). İki sürümdeki katman hatalarının
-        // (bulanık zemin şeridi, eriyen ince nesneler) kaynağı da buydu. Kod duruyor: karar geri alınırsa burası true
-        // yapılır ve model yeniden pakete konur (tools\make-release.ps1).
-        public static readonly bool LayersOn = false;
+        // Optional local LaMa model. The user must opt in and the scene must pass mask validation.
+        public static readonly bool LayersOn = true;
         public static bool InpaintAvailable { get { return LayersOn && File.Exists(Path.Combine(DepthDir, "lama_fp32.onnx")); } }
         static readonly Dictionary<string, string> verified = new Dictionary<string, string>();
 
@@ -215,152 +211,7 @@ namespace Wallpaper3D
             }
         }
 
-        // ================= Katmanlı paralaks =================
-        // Ön planı derinlikten ayırır, arkasını LaMa ile doldurur. Katmanlama anlamsızsa (belirgin ön plan yoksa) false döner.
-        // layerPng: RGB = doldurulmuş arka plan, A = ön plan maskesi. bgDepthPng: ön plansız sürekli arka plan derinliği.
-        public static bool BuildLayers(string photoPath, string depthPng, string layerPng, string bgDepthPng, string tmpDir)
-        {
-            using (var guide = Images.Load(photoPath, 1280))
-            using (var depthBmp = new Bitmap(depthPng))
-            {
-                int W = guide.Width, H = guide.Height, n = W * H;
-                float[] D;
-                using (var dres = new Bitmap(depthBmp, W, H)) { var dp = GetPixels(dres); D = new float[n]; for (int i = 0; i < n; i++) D[i] = ((dp[i] >> 16) & 255) / 255f; }
-                var gp = GetPixels(guide);
-                var I = Luma(gp);
-
-                // Otsu eşiği
-                var hist = new double[256];
-                for (int i = 0; i < n; i++) hist[Math.Min(255, (int)(D[i] * 255))]++;
-                double total = n, sumAll = 0; for (int i = 0; i < 256; i++) sumAll += i * hist[i];
-                double wB = 0, sumB = 0, best = -1; int th = 128;
-                for (int i = 0; i < 256; i++)
-                {
-                    wB += hist[i]; if (wB == 0) continue;
-                    double wF = total - wB; if (wF == 0) break;
-                    sumB += i * hist[i];
-                    double mB = sumB / wB, mF = (sumAll - sumB) / wF;
-                    double between = wB * wF * (mB - mF) * (mB - mF);
-                    if (between > best) { best = between; th = i; }
-                }
-                float t = th / 255f;
-                var hard = new float[n]; int fgCount = 0; double fgSum = 0, bgSum = 0;
-                for (int i = 0; i < n; i++) { if (D[i] > t) { hard[i] = 1; fgCount++; fgSum += D[i]; } else bgSum += D[i]; }
-                double frac = (double)fgCount / n;
-                double sep = fgCount > 0 && fgCount < n ? fgSum / fgCount - bgSum / (n - fgCount) : 0;
-                if (frac < 0.015 || frac > 0.5 || sep < 0.22) return false;   // belirgin, ayrık bir ön plan yok
-
-                // küçük kırıntıları temizle, maskeyi fotoğraf kenarına oturt (yumuşak alfa)
-                hard = Threshold(BoxMean(hard, W, H, 2), 0.5f);
-                // asıl ön plandan kopuk küçük parçaları maskeden çıkar (bkz. DropFragments); kalan ön plan yetersizse katmanlama yok
-                if (DropFragments(hard, W, H) > 0)
-                {
-                    int left = 0; for (int i = 0; i < n; i++) if (hard[i] > 0) left++;
-                    if ((double)left / n < 0.015) return false;
-                }
-                var alpha = Guided(I, hard, W, H, Math.Max(3, W / 320), 1e-3f);
-                for (int i = 0; i < n; i++) alpha[i] = Math.Max(0, Math.Min(1, (alpha[i] - 0.22f) / 0.56f));
-                // sınırda gerçek bir derinlik sıçraması yoksa (ör. uzaklaşan zemin) ayırma sahte bir kesik yaratır:
-                // açılan şerit bulanık dolgu gösterir. Böyle görsellerde tek katmanlı paralaks daha temiz.
-                if (!WorthLayering(D, alpha, W, H)) return false;
-                // doldurulacak bölge: ön plan + kenar payı (ön planın göründüğü her piksel mutlaka doldurulur)
-                var fill = Threshold(BoxMean(hard, W, H, Math.Max(5, W / 150)), 0.02f);
-                for (int i = 0; i < n; i++) if (alpha[i] > 0.004f) fill[i] = 1;
-
-                // ön plan derinliği: yalnızca ön planın çekirdeğinden, dışarı doğru uzatılmış;
-                // kenarda derinlik düşmediği için katman tek parça kayar, kenarda çizgi/iz kalmaz
-                var core = new float[n];
-                for (int i = 0; i < n; i++) core[i] = alpha[i] > 0.97f ? 0 : 1;
-                var Df = PushPull(D, core, W, H);
-                var dfs = BoxMean(Df, W, H, 2);
-                for (int i = 0; i < n; i++) if (core[i] > 0) Df[i] = dfs[i];
-
-                // arka plan derinliği: doldurma bölgesini çevresindeki arka plan derinliğiyle tamamla
-                var Db = PushPull(D, fill, W, H);
-                // doldurulan bölgede basamaklanmayı gider: yalnızca o bölgeyi yumuşat
-                var sm = Db;
-                for (int k = 0; k < 3; k++) sm = BoxMean(sm, W, H, Math.Max(3, W / 90));
-                for (int i = 0; i < n; i++) if (fill[i] > 0) Db[i] = sm[i];
-
-                // LaMa ile arka planı doldur (maskenin çevresindeki kırpıntı 512x512'ye ölçeklenir)
-                var bgPx = (int[])gp.Clone();
-                if (InpaintAvailable)
-                {
-                    if (!Verify(Path.Combine(DepthDir, "lama_fp32.onnx"), InpaintModelSha)) throw new Exception("inpaint model fingerprint mismatch");
-                    int x0 = W, y0 = H, x1 = 0, y1 = 0;
-                    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (fill[y * W + x] > 0) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-                    int m = Math.Max(48, (int)(Math.Max(x1 - x0, y1 - y0) * 0.25));
-                    x0 = Math.Max(0, x0 - m); y0 = Math.Max(0, y0 - m); x1 = Math.Min(W - 1, x1 + m); y1 = Math.Min(H - 1, y1 + m);
-                    int cw = x1 - x0 + 1, ch = y1 - y0 + 1;
-                    const int S = 512;
-                    var f = new float[4 * S * S];
-                    for (int y = 0; y < S; y++)
-                        for (int x = 0; x < S; x++)
-                        {
-                            int sx = x0 + Math.Min(cw - 1, x * cw / S), sy = y0 + Math.Min(ch - 1, y * ch / S);
-                            int q = gp[sy * W + sx];
-                            bool hole = fill[sy * W + sx] > 0;
-                            int i = y * S + x;
-                            f[i] = hole ? 0 : ((q >> 16) & 255) / 255f; f[S * S + i] = hole ? 0 : ((q >> 8) & 255) / 255f; f[2 * S * S + i] = hole ? 0 : (q & 255) / 255f;
-                            f[3 * S * S + i] = hole ? 1 : 0;
-                        }
-                    Directory.CreateDirectory(tmpDir);
-                    string inFile = Path.Combine(tmpDir, Guid.NewGuid().ToString("N") + "_lama_in.bin"), outFile = Path.Combine(tmpDir, Guid.NewGuid().ToString("N") + "_lama_out.bin");
-                    try
-                    {
-                        WriteFloats(inFile, S, S, f);
-                        RunJob("inpaint", inFile, outFile, null, 180000, "inpaint");
-                        var bytes = File.ReadAllBytes(outFile);
-                        var o = new float[3 * S * S];
-                        Buffer.BlockCopy(bytes, 8, o, 0, o.Length * 4);
-                        // kırpıntıya çift doğrusal geri ölçekle, yalnızca doldurma bölgesine yapıştır
-                        for (int y = y0; y <= y1; y++)
-                            for (int x = x0; x <= x1; x++)
-                            {
-                                int idx = y * W + x;
-                                if (fill[idx] <= 0) continue;
-                                float fx = ((x - x0) + 0.5f) * S / cw - 0.5f, fy = ((y - y0) + 0.5f) * S / ch - 0.5f;
-                                int ax = Math.Max(0, Math.Min(S - 1, (int)fx)), ay = Math.Max(0, Math.Min(S - 1, (int)fy));
-                                int bx = Math.Min(S - 1, ax + 1), by = Math.Min(S - 1, ay + 1);
-                                float tx = Math.Max(0, Math.Min(1, fx - ax)), ty = Math.Max(0, Math.Min(1, fy - ay));
-                                int px = unchecked((int)0xFF000000);
-                                for (int ch2 = 0; ch2 < 3; ch2++)
-                                {
-                                    int off = ch2 * S * S;
-                                    float a = o[off + ay * S + ax] + (o[off + ay * S + bx] - o[off + ay * S + ax]) * tx;
-                                    float b = o[off + by * S + ax] + (o[off + by * S + bx] - o[off + by * S + ax]) * tx;
-                                    px |= Math.Max(0, Math.Min(255, (int)((a + (b - a) * ty) * 255 + 0.5f))) << (16 - 8 * ch2);
-                                }
-                                bgPx[idx] = px;
-                            }
-                    }
-                    finally { try { File.Delete(inFile); } catch { } try { File.Delete(outFile); } catch { } }
-                }
-                else
-                {
-                    // model yoksa: renkleri de çevreden yumuşakça doldur
-                    var rr = new float[n]; var gg = new float[n]; var bb = new float[n];
-                    for (int i = 0; i < n; i++) { rr[i] = ((gp[i] >> 16) & 255) / 255f; gg[i] = ((gp[i] >> 8) & 255) / 255f; bb[i] = (gp[i] & 255) / 255f; }
-                    rr = PushPull(rr, fill, W, H); gg = PushPull(gg, fill, W, H); bb = PushPull(bb, fill, W, H);
-                    for (int i = 0; i < n; i++) if (fill[i] > 0) bgPx[i] = unchecked((int)0xFF000000) | ((int)(rr[i] * 255) << 16) | ((int)(gg[i] * 255) << 8) | (int)(bb[i] * 255);
-                }
-
-                // RGBA katman: RGB arka plan, A ön plan maskesi
-                var outPx = new int[n];
-                for (int i = 0; i < n; i++) outPx[i] = ((int)(alpha[i] * 255 + 0.5f) << 24) | (bgPx[i] & 0xFFFFFF);
-                SaveArgb(outPx, W, H, layerPng);
-                var dpx = new int[n];
-                // R: arka plan derinliği, G: doldurulan bölge (yalnız orada doldurulmuş arka plan kullanılır), B: ön plan derinliği (uzatılmış)
-                for (int i = 0; i < n; i++)
-                {
-                    int g = Math.Max(0, Math.Min(255, (int)(Db[i] * 255 + 0.5f)));
-                    int f = Math.Max(0, Math.Min(255, (int)(Df[i] * 255 + 0.5f)));
-                    dpx[i] = unchecked((int)0xFF000000) | (g << 16) | (fill[i] > 0 ? 255 << 8 : 0) | f;
-                }
-                SaveArgb(dpx, W, H, bgDepthPng);
-                return true;
-            }
-        }
+        // Katman üretimi: bkz. Motion.cs (BuildLayers). Aşağıdakiler eski önbelleğin denetimi için duruyor.
 
         // Ön plan sınırının ne kadarı gerçek bir derinlik sıçraması? Sınır şeridindeki her pikselde, yakın çevredeki
         // ön plan ve arka plan derinlik ortalamaları karşılaştırılır. Kayıtlı 100 görselde: uzaklaşan zemin/gökada

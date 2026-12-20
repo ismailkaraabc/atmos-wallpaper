@@ -172,23 +172,6 @@ namespace Wallpaper3D
             catch { }
         }
 
-        // Artık kullanılmayan paket dosyası (bkz. Depth.LayersOn): 208 MB boşuna yer tutmasın. Yalnızca kayıtlı kurulum
-        // klasöründe silinir; elle açılmış (taşınabilir) bir klasör kullanıcınındır, ona dokunulmaz.
-        public static void RemoveRetired(string appDir)
-        {
-            if (Depth.LayersOn) return;
-            try
-            {
-                using (var k = Registry.CurrentUser.OpenSubKey(UninstallKey))
-                    if (k == null || !SameDir(k.GetValue("InstallLocation") as string ?? "", appDir)) return;
-                string f = Path.Combine(appDir, "depth", "lama_fp32.onnx");
-                if (!File.Exists(f)) return;
-                File.Delete(f);
-                Store.Log("retired: lama_fp32.onnx removed");
-            }
-            catch (Exception ex) { Store.Log("retired: " + ex.Message); }
-        }
-
         // Önceki güncellemeden kalan dosyaları siler (eski sürüm kapandıktan sonra)
         public static void Cleanup(string appDir)
         {

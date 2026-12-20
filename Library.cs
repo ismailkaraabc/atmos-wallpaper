@@ -40,6 +40,7 @@ namespace Wallpaper3D
         ImageSource thumb;
         string badge;
         bool isCurrent;
+        internal VisualTags Tags;
         internal string ThumbPath;      // küçük resmin üretildiği dosya (önizleme tam boya dönünce yenilenir); kaydedilmez
 
         [ScriptIgnore] public ImageSource Thumb { get { return thumb; } set { if (thumb == value) return; thumb = value; Changed("Thumb"); } }
@@ -110,6 +111,7 @@ namespace Wallpaper3D
         public bool LiveOn;
         public int Fps = 0;                     // 0 otomatik, 30, 60
         public string Quality = "auto";         // auto, high, balanced, low
+        public bool LayerMode = true;          // katmanlı derinlik (LaMa modeli paketle gelir); kullanıcı Ayarlar'dan kapatabilir
         public int AutoLevel = 1;                // otomatik kipte en son ölçülen çizim düzeyi (bkz. LiveWallpaper.AutoLevel)
         public bool PauseBattery = true, PauseFull = true, StaticSync = true, AutoEnhance = true, Invert;
         public double DiskGb = 3;
@@ -219,6 +221,7 @@ namespace Wallpaper3D
         static void Normalize(AppSettings s, Dictionary<string, object> raw)
         {
             if (s.Fx == null) s.Fx = new FxSettings();
+            if (s.Fx.Atmosphere < 0 || s.Fx.Atmosphere > 5) s.Fx.Atmosphere = 0;
             if (s.Items == null) s.Items = new List<Item>();
             if (s.Folders == null) s.Folders = new List<string>();
             if (s.History == null) s.History = new List<string>();
@@ -365,19 +368,22 @@ namespace Wallpaper3D
             string k = Key(photo);
             // katmanlı paralaks kapalıyken katman dosyaları listede yoktur: temizlik onları sahipsiz sayıp siler
             if (!Depth.LayersOn)
-                return new[] { System.IO.Path.Combine(DepthDir, k + ".png"), DepthFile(photo), HdFile(photo), ThumbFile(photo) };
+                return new[] { System.IO.Path.Combine(DepthDir, k + ".png"), DepthFile(photo), MotionFile(photo), HdFile(photo), ThumbFile(photo) };
             return new[]
             {
-                System.IO.Path.Combine(DepthDir, k + ".png"), DepthFile(photo), LayerFile(photo), BgDepthFile(photo), NoLayerFile(photo),
+                System.IO.Path.Combine(DepthDir, k + ".png"), DepthFile(photo), MotionFile(photo), LayerFile(photo), BgDepthFile(photo), NoLayerFile(photo),
                 HdFile(photo), ThumbFile(photo)
             };
         }
 
         // _g: kılavuzlu filtreli (kenarı fotoğrafa oturan) derinlik; eski derinlikler yeniden üretilir
         public static string DepthFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_g.png"); }
-        public static string LayerFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_L.png"); }
-        public static string BgDepthFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_B.png"); }
-        public static string NoLayerFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_N"); }
+        // hareket haritası (Depth.LoadMotion derinliğin yanına yazar)
+        public static string MotionFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_m.png"); }
+        // katman dosyaları: 2 = iki yüzeyli yöntem (eski _L/_B/_N dosyaları tanınmaz, temizlikte silinir)
+        public static string LayerFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_L2.png"); }
+        public static string BgDepthFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_B2.png"); }
+        public static string NoLayerFile(string photo) { return System.IO.Path.Combine(DepthDir, Key(photo) + "_N2"); }
         public static string HdFile(string photo) { return System.IO.Path.Combine(HdDir, Key(photo) + ".png"); }
         public static string ThumbFile(string photo) { return System.IO.Path.Combine(ThumbDir, Key(photo) + ".jpg"); }
 

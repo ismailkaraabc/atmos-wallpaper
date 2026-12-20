@@ -1,4 +1,4 @@
-ATMOS WALLPAPER 1.2 — canlı derinlik duvar kağıtları
+ATMOS WALLPAPER 1.3 — canlı derinlik duvar kağıtları
 https://github.com/ismailkaraabc/atmos-wallpaper · X: @yavruetre_tr
 
 BAŞLARKEN
@@ -10,6 +10,14 @@ BAŞLARKEN
 
   Windows SmartScreen uyarı verirse: "Ek bilgi" → "Yine de çalıştır".
   Atmos Windows açıldığında kendiliğinden başlar; Ayarlar > Genel > "Windows ile başlat" ile kapatabilirsin.
+
+STÜDYO VE KİTAPLIK
+  Bir görünümün veya efektin üzerine gelerek önizle, uygulamak için tıkla.
+  Fotoğrafa uyarla ile başla. Odak seçmek için önizlemede Shift tuşuna basılı tutarak tıkla.
+  Kitaplıkta yön, çözünürlük, renk ve parlaklık filtrelerini birlikte kullanabilirsin.
+  Tümü görsel filtreleri temizler. Seçili bir filtreye tekrar tıklarsan yalnızca o filtre kalkar.
+  Katmanlı derinlik açık gelir: öndeki nesneler bütün kalır, arkaları doldurulur. Her yeni görselin
+  katmanı arka planda bir kez hazırlanır (yaklaşık bir dakika). Ayarlar > Yapay zekâ bölümünden kapatılabilir.
 
 KISAYOLLAR (her yerde)
   Ctrl+Alt+Shift + →  sonraki duvar kağıdı      Ctrl+Alt+Shift + ←  önceki
@@ -27,7 +35,13 @@ GİZLİLİK
   Lisans: GPL-3.0, kaynak kod: https://github.com/ismailkaraabc/atmos-wallpaper · Üçüncü taraf lisansları: THIRD-PARTY-NOTICES.txt
 
 
-ATMOS WALLPAPER 1.2 — live depth wallpapers (English)
+ATMOS WALLPAPER 1.3 — live depth wallpapers (English)
+
+STUDIO AND LIBRARY
+  Hover over a look or effect to preview it. Click to apply. Shift-click the preview to focus.
+  Combine orientation, resolution, color and brightness filters. Click All to reset visual filters.
+  Layered depth is on by default: foreground objects stay rigid and the area behind them is filled in.
+  Layers are prepared once per image in the background (about a minute). Turn it off under Settings > AI.
 
 GETTING STARTED
   1. If you installed with the setup file (AtmosSetup), open "Atmos Wallpaper" from the Start menu.

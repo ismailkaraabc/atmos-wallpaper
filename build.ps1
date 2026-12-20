@@ -9,5 +9,6 @@ if (-not (Test-Path atmos.ico)) { & "$PSScriptRoot\tools\make-icon.ps1" -Out "$P
     /r:"$F\WPF\PresentationFramework.dll" /r:"$F\WPF\PresentationCore.dll" /r:"$F\WPF\WindowsBase.dll" `
     /resource:Ui.xaml,Atmos.Ui.xaml /resource:Strings.txt,Atmos.Strings.txt /resource:atmos.ico,Atmos.atmos.ico `
     /win32icon:atmos.ico /win32manifest:app.manifest /out:$out `
-    Program.cs AtmosApp.cs AtmosApp.Topics.cs Library.cs Loc.cs Common.cs Images.cs GL.cs Depth.cs Ort.cs Live.cs Sources.cs Caption.cs Update.cs
+    Program.cs VisualFilters.cs TopicArt.cs Studio.cs AtmosApp.cs AtmosApp.Topics.cs Library.cs Loc.cs Common.cs Images.cs GL.cs Depth.cs Motion.cs Ort.cs Live.cs Sources.cs Caption.cs Update.cs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($LASTEXITCODE -eq 0) { Write-Host "Tamam: $out olusturuldu." }

@@ -96,7 +96,7 @@ namespace Wallpaper3D
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         static readonly string[] ImageExt = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff" };
-        public static readonly string Version = "1.2";
+        public static readonly string Version = "1.3";
         public const string RepoUrl = "https://github.com/ismailkaraabc/atmos-wallpaper";
         // sürüm denetimi: depodaki version.json (yalnızca sürüm numarası okunur)
         public const string VersionUrl = "https://raw.githubusercontent.com/ismailkaraabc/atmos-wallpaper/main/version.json";
@@ -204,7 +204,7 @@ namespace Wallpaper3D
             // masaüstündekiler önce: eski katman önbelleğinin bir kerelik yeniden değerlendirmesi onlardan başlar
             var layerCheck = items.OrderBy(i => cfg.Current.Contains(i.Path, StringComparer.OrdinalIgnoreCase) ? 0 : 1).ToList();
             // "Atmos AI" önceliği düşürülmez: GC bu iş parçacığında çalışırken çizim askıda bekler (ağır iş zaten düşük öncelikli alt süreçte)
-            new Thread(() => { if (Depth.LayersOn) { RecheckLayerCache(layerCheck); DropFragmentedLayers(layerCheck); } JobWorker(); }) { IsBackground = true, Name = "Atmos AI" }.Start();
+            new Thread(() => { if (cfg.LayerMode && Depth.InpaintAvailable) { RecheckLayerCache(layerCheck); DropFragmentedLayers(layerCheck); } JobWorker(); }) { IsBackground = true, Name = "Atmos AI" }.Start();
             new Thread(ThumbWorker) { IsBackground = true, Name = "Atmos thumbs" }.Start();
 
             // önce masaüstündekiler (derinlik + katman), sonra kütüphanenin geri kalanı
@@ -214,7 +214,7 @@ namespace Wallpaper3D
             // Diğerleri (ör. Keşfet önizlemeleri) seçilince ya da uygulanınca hazırlanır.
             var ready = new HashSet<Item>(PoolOf(items.Where(i => File.Exists(i.Path)).ToList(), false));
             foreach (var it in items)
-                if (it.Source == null || it.Favorite || ready.Contains(it)) { EnsureDepth(it, false); EnsureLayers(it, false); }
+                if (it.Source == null || it.Favorite || ready.Contains(it)) EnsureDepth(it, false);
             RefreshCurrentFlags();
             SetFilter(cfg.LibFilter);
             var list = F<ListBox>("LibList");
@@ -267,7 +267,7 @@ namespace Wallpaper3D
 
             if (!demo)
             {
-                ThreadPool.QueueUserWorkItem(_ => { Thread.Sleep(3000); Updater.Cleanup(Updater.AppDir); Updater.RemoveRetired(Updater.AppDir); });
+                ThreadPool.QueueUserWorkItem(_ => { Thread.Sleep(3000); Updater.Cleanup(Updater.AppDir); });
                 if (JustUpdated)
                 {
                     var note = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -425,7 +425,9 @@ namespace Wallpaper3D
             WireAuto();
 
             // ayarlar
-            Switch("SetStartup", IsStartupEnabled(), v => SetStartup(v));
+            Switch("SetStartup", !demo && IsStartupEnabled(), v => SetStartup(v));
+            F<CheckBox>("SetStartup").IsEnabled = !demo && startupReadable;
+            WireStudioTools();
             Switch("SetPauseBattery", cfg.PauseBattery, v => { cfg.PauseBattery = v; if (live != null) live.PauseOnBattery = v; SaveSoon(); });
             Switch("SetPauseFull", cfg.PauseFull, v => { cfg.PauseFull = v; if (live != null) live.PauseOnFullscreen = v; SaveSoon(); });
             Switch("SetStaticSync", cfg.StaticSync, v => { cfg.StaticSync = v; SaveSoon(); });
@@ -522,6 +524,7 @@ namespace Wallpaper3D
         {
             loading = true;
             var fx = cfg.Fx;
+            BuildStudioTools();
             Segments("CameraModes", Enumerable.Range(0, 4).Select(i => Loc.T("cam." + i)).ToArray(), new object[] { 0, 1, 2, 3 }, fx.Camera, v => { fx.Camera = (int)v; PushFx(); });
             Segments("KenBurnsModes", Enumerable.Range(0, 4).Select(i => Loc.T("kb." + i)).ToArray(), new object[] { 0, 1, 2, 3 }, fx.KenBurns, v => { fx.KenBurns = (int)v; PushFx(); });
             Segments("DofModes", Enumerable.Range(0, 4).Select(i => Loc.T("dof." + i)).ToArray(), new object[] { 0, 1, 2, 3 }, fx.Dof, v => { fx.Dof = (int)v; F<Slider>("SldDof").IsEnabled = fx.Dof > 0; PushFx(); });
@@ -557,6 +560,12 @@ namespace Wallpaper3D
                 object v = values[i];
                 var rb = new RadioButton { Content = labels[i], Style = style, GroupName = panelName, IsChecked = Equals(v, current) };
                 rb.Checked += (s, e) => { if (!loading) set(v); };
+                if (panelName == "WeatherModes" || panelName == "CameraModes" ||
+                    panelName == "KenBurnsModes" || panelName == "DofModes")
+                {
+                    rb.MouseEnter += (s,e) => PreviewOption(panelName, (int)v);
+                    rb.MouseLeave += (s,e) => EndAudition();
+                }
                 panel.Children.Add(rb);
             }
         }
@@ -620,6 +629,7 @@ namespace Wallpaper3D
 
         void PushFx()
         {
+            EndAudition();
             if (live != null) { live.Fx = cfg.Fx.Clone(); live.Redraw(); }
             pvDirty = true;
             SaveSoon();
@@ -1033,7 +1043,8 @@ namespace Wallpaper3D
             float nx = pvX + (tx - pvX) * a, ny = pvY + (ty - pvY) * a;
             bool moving = Math.Abs(nx - pvX) > 0.0004f || Math.Abs(ny - pvY) > 0.0004f;
             pvX = nx; pvY = ny;
-            bool animated = cfg.Fx.Animated && !compare;
+            var previewFx = audition ?? cfg.Fx;
+            bool animated = previewFx.Animated && !compare;
             if (!moving && !pvDirty && !animated && !over) { DisarmPreview(); return; }
             if (!moving && !pvDirty && !animated) return;
             if (animated && !moving && !pvDirty && now - pvLastFrame < 1.0 / 30) return;
@@ -1052,10 +1063,11 @@ namespace Wallpaper3D
                 var rf = new RenderFrame
                 {
                     MX = pvX, MY = pvY,
-                    ShowDepth = showDepth, Plain = compare, Time = now, Fx = cfg.Fx,
+                    ShowDepth = showDepth, Plain = compare, Time = now, Fx = previewFx,
                     Quality = live != null ? live.Quality : 1,
                     CapPos = cfg.CaptionOn ? cfg.CaptionPos : 0
                 };
+                lastFrame = rf;
                 pv.BeginOffscreen(w, h);
                 pv.Draw(pvImg, 0, 0, w, h, rf);
                 wb.Lock();
@@ -1074,6 +1086,8 @@ namespace Wallpaper3D
             var msg = F<TextBlock>("PreviewMsg");
             string path = it == null ? null : it.Path;
             bool ready = it != null && HasDepth(it);
+            if (!ready || path != pvPath) F<TextBlock>("SceneInfo").Text = "";
+            F<Button>("SceneAuto").IsEnabled = ready && path == pvPath && pvImg != null;
             if (it == null) msg.Text = Loc.T("pv.empty");
             else if (!File.Exists(it.Path)) msg.Text = Loc.T("pv.missing");
             else if (it.Preview) msg.Text = Loc.T("pv.fetching");
@@ -1087,10 +1101,11 @@ namespace Wallpaper3D
                     // testler: ekran görüntüsü alınırken önizleme hazır olsun diye yerinde yüklenir
                     try
                     {
+                        SD.Bitmap layer, bgDepth;
+                        ReadLayers(Store.LayerFile(it.Path), Store.BgDepthFile(it.Path),out layer,out bgDepth);
+                        using (layer) using (bgDepth)
                         using (var photo = Images.Load(SourceOf(it), 2400))
-                        using (var depth = new SD.Bitmap(Store.DepthFile(it.Path)))
-                        using (var layer = LoadIf(Store.LayerFile(it.Path)))
-                        using (var bgDepth = LoadIf(Store.BgDepthFile(it.Path)))
+                        using (var depth = Depth.LoadMotion(Store.DepthFile(it.Path)))
                         {
                             var img = pv.CreateImage(photo, depth, true, layer, bgDepth);
                             img.Provisional = LayersPending(it);
@@ -1098,6 +1113,7 @@ namespace Wallpaper3D
                             pv.DeleteImage(pvImg);
                             pvImg = img;
                             pvPath = path;
+                            UpdateSceneInfo();
                         }
                     }
                     catch (Exception ex) { ready = false; msg.Text = Loc.T("t.error", ex.Message); }
@@ -1148,8 +1164,8 @@ namespace Wallpaper3D
                 try
                 {
                     photo = Images.Load(job.Photo, 2400);
-                    depth = new SD.Bitmap(job.Depth);
-                    layer = LoadIf(job.Layer); bgDepth = LoadIf(job.BgDepth);
+                    depth = Depth.LoadMotion(job.Depth);
+                    ReadLayers(job.Layer, job.BgDepth, out layer, out bgDepth);
                     src = GLView.Prepare(photo, depth, layer, bgDepth);
                 }
                 catch (Exception ex) { err = ex; }
@@ -1193,6 +1209,7 @@ namespace Wallpaper3D
                 pv.DeleteImage(pvImg);
                 pvImg = img;
                 pvPath = job.Path;
+                UpdateSceneInfo();
                 PreviewLoads++;
             }
             catch (Exception ex)
@@ -1278,6 +1295,7 @@ namespace Wallpaper3D
                                   || (i.Credit ?? "").IndexOf(q, StringComparison.CurrentCultureIgnoreCase) >= 0
                                   || i.SourceName.IndexOf(q, StringComparison.CurrentCultureIgnoreCase) >= 0);
             // liste değişmediyse yeniden kurma (ApplyFilter birçok yerden çağrılır; her kurulum tüm kartları yeniden üretir)
+            if (visualFilter != 0) src = src.Where(i => i.Tags != null && i.Tags.MatchesAll(visualFilter));
             var next = src.ToList();
             if (!next.SequenceEqual(view)) SyncView(next);
             bool empty = view.Count == 0;
@@ -1290,6 +1308,11 @@ namespace Wallpaper3D
                 if (q.Length == 0 && filter == "downloads") F<TextBlock>("LibEmptyText").Text = Loc.T("empty.downloads");
                 F<Button>("BtnEmptyAdd").Visibility = filter == "mine" || filter == "all" ? Visibility.Visible : Visibility.Collapsed;
                 F<Button>("BtnEmptySources").Visibility = filter == "mine" || filter == "all" || filter == "downloads" ? Visibility.Visible : Visibility.Collapsed;
+                if (visualFilter != 0) {
+                    F<TextBlock>("LibEmptyTitle").Text = "";
+                    F<TextBlock>("LibEmptyText").Text = Loc.T("empty.search");
+                    F<Button>("BtnEmptyAdd").Visibility = F<Button>("BtnEmptySources").Visibility = Visibility.Collapsed;
+                }
             }
             if (sel != null && view.Contains(sel)) F<ListBox>("LibList").SelectedItem = sel;
             else if (view.Count > 0 && Selected == null) F<ListBox>("LibList").SelectedIndex = 0;
@@ -1336,7 +1359,7 @@ namespace Wallpaper3D
             var sbox = F<TextBox>("SearchBox");
             if (sbox.Text.Length > 0) { sbox.Text = ""; ApplyFilter(); }   // süzme artık gecikmeli: aşağıdaki denetim güncel listeyi görsün
             if (withFilter != null) SetFilter(withFilter);
-            if (!view.Contains(it)) SetFilter("all");
+            if (!view.Contains(it)) { ResetVisualFilter(); SetFilter("all"); }
             var list = F<ListBox>("LibList");
             list.SelectedItem = it;
             list.ScrollIntoView(it);
@@ -1713,7 +1736,13 @@ namespace Wallpaper3D
                         throw;
                     }
                     bi.Freeze();
-                    win.Dispatcher.BeginInvoke(new Action(() => { if (!win.IsVisible) return; it.ThumbPath = path; it.Thumb = bi; CoversSoon(); }));
+                    VisualTags tags = null;
+                    try { tags = new VisualTags(bi, Images.GetSize(path)); } catch (Exception ex) { Store.Log("metadata: "+ex.Message); }
+                    win.Dispatcher.BeginInvoke(new Action(() => {
+                        if (!win.IsVisible || it.Path != path) return;
+                        it.ThumbPath = path; it.Thumb = bi; it.Tags = tags; CoversSoon();
+                        if (visualFilter!=0) Debounce("visual",150,ApplyFilter);
+                    }));
                 }
                 catch (Exception ex) { Store.Log("thumb " + it.Path + ": " + ex.Message); }
             }
@@ -1849,16 +1878,29 @@ namespace Wallpaper3D
         readonly HashSet<string> layerFailed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // bu oturumda hata verenler
         void EnsureLayers(Item it, bool user)
         {
-            if (!Depth.InpaintAvailable || !HasDepth(it) || it.Preview || layerFailed.Contains(it.Path)) return;
+            if (it == null || !cfg.LayerMode || !Depth.InpaintAvailable || !HasDepth(it) || it.Preview || layerFailed.Contains(it.Path)) return;
             if (layerBusy.Contains(it.Path)) { if (user) jobs.Promote(j => j.Item == it && j.Layers); return; }
-            if (File.Exists(Store.LayerFile(it.Path)) || File.Exists(Store.NoLayerFile(it.Path))) return;
+            if ((File.Exists(Store.LayerFile(it.Path)) && File.Exists(Store.BgDepthFile(it.Path))) || File.Exists(Store.NoLayerFile(it.Path))) return;
             layerBusy.Add(it.Path);
             jobs.Add(new Job { Item = it, User = user, Layers = true });
         }
 
-        // yalnızca katman dosyaları için kullanılır: katmanlı paralaks kapalıyken eski önbellek de yüklenmez
-        // (kalan dosyaları açılıştan sonraki temizlik siler, bkz. Store.CacheFiles)
-        static SD.Bitmap LoadIf(string file) { return Depth.LayersOn && File.Exists(file) ? new SD.Bitmap(file) : null; }
+        // Both maps must describe the same scene. Fall back to single-surface rendering on any partial cache.
+        void ReadLayers(string layerFile, string depthFile, out SD.Bitmap layer, out SD.Bitmap depth)
+        {
+            layer = depth = null;
+            if (!cfg.LayerMode || !Depth.InpaintAvailable || !File.Exists(layerFile) || !File.Exists(depthFile)) return;
+            try {
+                layer = new SD.Bitmap(layerFile);
+                depth = new SD.Bitmap(depthFile);
+                if (layer.Size != depth.Size) throw new InvalidDataException("layer sizes");
+            } catch (Exception ex) {
+                if (layer != null) layer.Dispose();
+                if (depth != null) depth.Dispose();
+                layer = depth = null;
+                Store.Log("layer cache: " + ex.Message);
+            }
+        }
 
         void Enhance(Item it)
         {
@@ -1971,7 +2013,7 @@ namespace Wallpaper3D
                 {
                     if (job.Layers)
                     {
-                        if (!Depth.BuildLayers(it.Path, Store.DepthFile(it.Path), Store.LayerFile(it.Path), Store.BgDepthFile(it.Path), Store.TmpDir))
+                        if (cfg.LayerMode && !Depth.BuildLayers(it.Path, Store.DepthFile(it.Path), Store.LayerFile(it.Path), Store.BgDepthFile(it.Path), Store.TmpDir))
                             File.WriteAllText(Store.NoLayerFile(it.Path), "");
                     }
                     else if (job.Upscale)
@@ -2005,8 +2047,9 @@ namespace Wallpaper3D
             if (job.Layers)
             {
                 layerBusy.Remove(it.Path);
-                if (error != null) layerFailed.Add(it.Path);
+                if (error != null) { layerFailed.Add(it.Path); Store.Log("layer fallback: "+error); }
                 if (it.Status == Loc.T("b.depth")) it.Status = null;
+                if (!cfg.LayerMode) return;
                 // katmanlı ya da "katmansız" kararı verildi: geçici (kısık hareketli) görüntüyü son hâliyle değiştir
                 AfterSourceChanged(it);
                 return;
@@ -2046,7 +2089,7 @@ namespace Wallpaper3D
                     it.Status = "HD 0%";
                     jobs.Add(new Job { Item = it, Upscale = true });
                 }
-                EnsureLayers(it, job.User);
+                if (job.User || Selected == it || cfg.Current.Contains(it.Path)) EnsureLayers(it, job.User);
                 if (Selected == it) { pvPath = null; SetPreviewImage(it); }
                 PendingApply wanting;
                 if (pendingApply.TryGetValue(it.Path, out wanting))
@@ -2081,7 +2124,7 @@ namespace Wallpaper3D
 
         bool LayersPending(Item it)
         {
-            return it != null && Depth.InpaintAvailable && !layerFailed.Contains(it.Path) && !File.Exists(Store.LayerFile(it.Path)) && !File.Exists(Store.NoLayerFile(it.Path));
+            return it != null && cfg.LayerMode && Depth.InpaintAvailable && !layerFailed.Contains(it.Path) && layerBusy.Contains(it.Path);
         }
 
         // ================= Masaüstü yazısı =================
@@ -2287,8 +2330,8 @@ namespace Wallpaper3D
                 {
                     if (!target.IsRunning) { if (cap != null) cap.Dispose(); return; }   // bu arada durduruldu/yeniden başlatıldı
                     p = Images.LoadCover(photo, need.Width, need.Height);
-                    d = new SD.Bitmap(depth);
-                    l = LoadIf(layer); b = LoadIf(bgDepth);
+                    d = Depth.LoadMotion(depth);
+                    ReadLayers(layer, bgDepth, out l, out b);
                     target.SetImage(monitor, p, d, strength, focus, l, b, cap, provisional);   // sahiplik canlı duvar kağıdına geçti
                 }
                 catch (Exception ex)
@@ -2818,7 +2861,18 @@ namespace Wallpaper3D
 
         const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
+        bool startupReadable = true;
         bool IsStartupEnabled()
+        {
+            try { return ReadStartup(); }
+            catch (System.Security.SecurityException) { startupReadable = false; }
+            catch (UnauthorizedAccessException) { startupReadable = false; }
+            catch (IOException) { startupReadable = false; }
+            Store.Log("startup registry unavailable");
+            return false;
+        }
+
+        bool ReadStartup()
         {
             using (var k = Registry.CurrentUser.OpenSubKey(RunKey))
                 if (k == null || k.GetValue("Atmos") == null) return false;
@@ -2844,7 +2898,19 @@ namespace Wallpaper3D
         // ve iki ayrı kalıcılık yolu antivirüslerin şüphelendiği bir desen; açılışta bir kez silinir.
         void SetStartup(bool on)
         {
-            if (demo) return;
+            if (demo || !startupReadable) return;
+            try { WriteStartup(on); }
+            catch (Exception ex) {
+                Store.Log("startup: "+ex.Message);
+                loading=true;
+                try { F<CheckBox>("SetStartup").IsChecked=IsStartupEnabled(); }
+                finally { loading=false; }
+                Warn(Loc.T("t.error",ex.Message));
+            }
+        }
+
+        void WriteStartup(bool on)
+        {
             using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
             {
                 if (on) k.SetValue("Atmos", "\"" + WF.Application.ExecutablePath + "\" --tray");
@@ -2857,7 +2923,7 @@ namespace Wallpaper3D
         // açılışta: başlangıç açıksa Run girdisi güncel exe yolunu göstersin
         void RepairStartup()
         {
-            if (demo) return;
+            if (demo || !startupReadable || !Path.GetFileName(WF.Application.ExecutablePath).Equals("Atmos.exe",StringComparison.OrdinalIgnoreCase)) return;
             if (!cfg.LegacyTaskRemoved)
             {
                 cfg.LegacyTaskRemoved = true;
@@ -2871,7 +2937,7 @@ namespace Wallpaper3D
                 SaveSoon();
                 if (!DisabledInTaskManager())
                 {
-                    SetStartup(true);
+                    try { WriteStartup(true); } catch (Exception ex) { Store.Log("startup: "+ex.Message); return; }
                     loading = true; try { F<CheckBox>("SetStartup").IsChecked = true; } catch { } loading = false;
                     Store.Log("startup: enabled by default");
                     return;
@@ -2996,6 +3062,6 @@ namespace Wallpaper3D
         public void TestMouse(float x, float y) { testMouse = new[] { x, y }; pvDirty = true; }
         public void TestCaption(int pos) { cfg.CaptionOn = pos > 0; if (pos > 0) cfg.CaptionPos = pos; pvPath = null; SetPreviewImage(Selected); }
         public void TestToast(string t) { Toast(t, Loc.T("t.undo"), () => { }); }
-        public string TestState() { var s = Selected; var g = F<ListBox>("TopicGallery").SelectedItem as Item; return string.Format(" studioSel={0} studioPreview={1} galSel={2} libSel={3} status={4}", s == null ? "-" : Path.GetFileName(s.Path), s != null && s.Preview, g == null ? "-" : Path.GetFileName(g.Path), F<ListBox>("LibList").SelectedItem == s && s != null, s == null ? "" : s.Status) + TestFreshState() + " pvLoads=" + PreviewLoads + " view=" + view.Count + " items=" + items.Count + (testSync ? " sync=" + TestSyncView() : ""); }
+        public string TestState() { var s = Selected; var g = F<ListBox>("TopicGallery").SelectedItem as Item; return string.Format(" studioSel={0} studioPreview={1} galSel={2} libSel={3} status={4}", s == null ? "-" : Path.GetFileName(s.Path), s != null && s.Preview, g == null ? "-" : Path.GetFileName(g.Path), F<ListBox>("LibList").SelectedItem == s && s != null, s == null ? "" : s.Status) + TestFreshState() + studioTest + " pvLoads=" + PreviewLoads + " view=" + view.Count + " items=" + items.Count + (testSync ? " sync=" + TestSyncView() : ""); }
     }
 }

@@ -29,8 +29,9 @@ namespace Wallpaper3D
         public string Key { get { return Src.Key; } }
         public string Name { get { return Src.Name; } }
         public string GroupName { get { return Src.GroupName; } }
-        public ImageSource Cover { get { return cover; } }
-        public Visibility CoverVisibility { get { return cover == null ? Visibility.Collapsed : Visibility.Visible; } }
+        ImageSource illustration;
+        public ImageSource Cover { get { return cover ?? (illustration ?? (illustration = TopicArt.Create(Key,Src.Group,Swatch))); } }
+        public Visibility CoverVisibility { get { return Visibility.Visible; } }
         public string CountText { get { return busy ? Loc.T("src.st.busy") : count == 0 ? Loc.T("disc.none") : Loc.T("disc.count", count); } }
         public Visibility AutoVisibility { get { return inAuto ? Visibility.Visible : Visibility.Collapsed; } }
         public Brush Swatch
@@ -170,7 +171,21 @@ namespace Wallpaper3D
                     if (part.Count == 0) continue;
                     if (sub != null) host.Children.Add(SubHeader(sub, null));
                     var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, sub != null ? 4 : 0) };
-                    foreach (var t in part) wrap.Children.Add(new Button { Style = tileStyle, DataContext = t });
+                    foreach (var t in part) {
+                        var card = new Button {Style = tileStyle, DataContext = t, ToolTip=t.Name};
+                        wrap.Children.Add(card);
+                    }
+                    bool hero = g == "featured";
+                    wrap.SizeChanged += (sender, args) => {
+                        double room = wrap.ActualWidth;
+                        if (room < 1) return;
+                        int count = Math.Min(part.Count, Math.Max(1, (int)(room/226)));
+                        double width = Math.Floor(room/count)-12;
+                        foreach (Button card in wrap.Children) {
+                            card.Width = Math.Max(1,width);
+                            card.Height = hero ? Math.Min(232,Math.Max(148,room*.173)) : Math.Min(198,Math.Max(124,width*.56));
+                        }
+                    };
                     host.Children.Add(wrap);
                 }
                 shown += list.Count;
@@ -438,7 +453,7 @@ namespace Wallpaper3D
             syncingSelection = true;
             try
             {
-                if (!view.Contains(it)) SetFilter("all");
+                if (!view.Contains(it)) { ResetVisualFilter(); SetFilter("all"); }
                 var list = F<ListBox>("LibList");
                 list.SelectedItem = it;
                 list.ScrollIntoView(it);

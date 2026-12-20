@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: System.Reflection.AssemblyTitle("Atmos Wallpaper")]
 [assembly: System.Reflection.AssemblyProduct("Atmos Wallpaper")]
-[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
 
 namespace Wallpaper3D
 {
@@ -164,9 +164,26 @@ namespace Wallpaper3D
                 ok("pending: third monitor request keeps the other two once", also != null && also.Count == 2 && also.Contains(1) && also.Contains(2));
                 ok("pending: same monitor again adds nothing", AtmosApp.AlsoMonitors(0, 0, null) == null);
                 // katmanlı paralaks kapalıyken model dosyası yerinde dursa bile iş açılmaz, katman önbelleği de korunmaz
-                ok("layers: off means no inpaint job even with the model on disk", Depth.LayersOn || !Depth.InpaintAvailable);
+                ok("layers on by default", new AppSettings().LayerMode);
+                var testImg = new GLImage {Width=1920,Height=1080,Focus=.5f};
+                var testFrame = new RenderFrame { Fx = new FxSettings { Camera=3 } };
+                float sx,sy,cx,cy,k;
+                GLView.Layout(testImg,1920,1080,testFrame,out sx,out sy,out cx,out cy,out k);
+                ok("zero strength", k==0 && sx==1 && sy==1);
+                bool safe = true;
+                testImg.Strength = 1;
+                foreach (int w in new [] {720,1920,3440,5120})
+                    foreach (float focus in new[]{0f,.5f,1f}) {
+                        testImg.Focus=focus;
+                        GLView.Layout(testImg,w,1080,testFrame,out sx,out sy,out cx,out cy,out k);
+                        float extent = k*Math.Max(focus,1-focus);
+                        safe &= sx*(.5f+1.116f*extent)<=.5f && sy*(.5f+w/1080f*extent)<=.5f;
+                    }
+                ok("portrait and ultrawide coverage",safe);
+                var flat = new SceneProfile(new[]{0x808080},1,1);
+                ok("flat scene", flat.Strength==0 && flat.Focus==50 && flat.Sample(1,-1)>.49f);
                 string self = System.Reflection.Assembly.GetExecutingAssembly().Location;
-                ok("layers: off means layer caches are not kept", Depth.LayersOn || Array.IndexOf(Store.CacheFiles(self), Store.LayerFile(self)) < 0);
+                ok("preserve optional layer cache", Array.IndexOf(Store.CacheFiles(self), Store.LayerFile(self)) >= 0);
                 ok("layers: depth cache is still kept", Array.IndexOf(Store.CacheFiles(self), Store.DepthFile(self)) >= 0);
                 res.Insert(0, "tests=" + res.Count + " failed=" + bad);
                 File.WriteAllLines(args[1], res, Encoding.UTF8);
@@ -187,7 +204,7 @@ namespace Wallpaper3D
                 var h = f.Handle;
                 var view = new GLView(h);
                 var fx = new FxSettings { Camera = 0 };
-                float fmx = 0, fmy = 0, strength = 0.5f; bool showDepth = false; int seq = 0;
+                float fmx = 0, fmy = 0, strength = 0.5f; bool showDepth = false, rawDepth = false; int seq = 0;
                 foreach (var part in args[4].Split(','))
                 {
                     var kv = part.Split('=');
@@ -196,6 +213,8 @@ namespace Wallpaper3D
                     {
                         case "kb": fx.KenBurns = (int)v; break;
                         case "dof": fx.Dof = (int)v; break;
+                        case "perspective": fx.Perspective = v>0; break;
+                        case "weather": fx.Atmosphere = (int)v; break;
                         case "cam": fx.Camera = (int)v; break;
                         case "mx": fmx = v; break;
                         case "my": fmy = v; break;
@@ -203,10 +222,12 @@ namespace Wallpaper3D
                         case "dil": GLView.DepthDilate = v; break;
                         case "ramp": GLView.DepthRamp = v; break;
                         case "depth": showDepth = v > 0; break;
+                        case "raw": rawDepth = v > 0; break;   // ham derinlik (hareket haritası olmadan; karşılaştırma için)
                         case "seq": seq = (int)v; break;   // seq=N: fare bir elips çizerken N kare (çıktı adına _000… eklenir); mx/my elipsin yarıçapıdır
                     }
                 }
-                var img = view.CreateImage(Images.LoadCover(args[1], 2208, 1380), new Bitmap(args[2]), true, args.Length >= 8 ? new Bitmap(args[6]) : null, args.Length >= 8 ? new Bitmap(args[7]) : null);
+                Bitmap frameDepth; using (var rd = new Bitmap(args[2])) frameDepth = rawDepth ? new Bitmap(rd) : Depth.MotionBitmap(rd);
+                var img = view.CreateImage(Images.LoadCover(args[1], 2208, 1380), frameDepth, true, args.Length >= 8 ? new Bitmap(args[6]) : null, args.Length >= 8 ? new Bitmap(args[7]) : null);
                 img.Strength = strength; img.Focus = 0.5f;
                 var fr = new RenderFrame { Fx = fx, MX = fmx, MY = fmy, Quality = 1, ShowDepth = showDepth, Time = args.Length >= 6 ? double.Parse(args[5], CultureInfo.InvariantCulture) : 10 };
                 for (int n = 0; n < Math.Max(1, seq); n++)
@@ -250,6 +271,7 @@ namespace Wallpaper3D
                             break;
                         case "sec": sec = double.Parse(v, CultureInfo.InvariantCulture); break;
                         case "kb": fx.KenBurns = int.Parse(v); break;
+                        case "weather": fx.Atmosphere = int.Parse(v); break;
                         case "cam": fx.Camera = int.Parse(v); break;
                         case "cover": cover = int.Parse(v); break;
                         case "mon": mon = int.Parse(v); break;
@@ -394,6 +416,7 @@ namespace Wallpaper3D
                     else if (a.StartsWith("pick:")) { var pp = a.Substring(5).Split('@'); int n = int.Parse(pp[0]); var pt = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(pp.Length > 1 ? int.Parse(pp[1]) : 2) }; pt.Tick += (s, e) => { pt.Stop(); t.TestPick(n); }; pt.Start(); }
                     else if (a == "toast") t.TestToast("Toast test");
                     else if (a == "asyncpv") { }   // kurulmadan önce okunur (aşağıda)
+                    else if (a == "studiotest") t.StudioTest();
                     else if (a == "synctest") t.testSync = true;
                     else if (a.StartsWith("search:")) t.TestSearch(a.Substring(7));
                     else if (a.StartsWith("hide@")) t.TestHideShow(int.Parse(a.Substring(5)));   // n. saniyede pencereyi gizle, 3 sn sonra yeniden göster

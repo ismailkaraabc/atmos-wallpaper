@@ -1,7 +1,7 @@
 ﻿# Atmos yayın paketi: derler, dist\Atmos-<sürüm>\ klasörünü kurar, zip'ler, SHA-256 hesaplar,
 # kökteki version.json dosyasını günceller.
 # Kullanım: powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 -Version 1.2
-param([Parameter(Mandatory = $true)][string]$Version, [string]$UpdateFrom = "1.0", [switch]$Force)
+param([Parameter(Mandatory = $true)][ValidatePattern('^\d+(\.\d+){1,3}$')][string]$Version, [string]$UpdateFrom = "1.0", [switch]$Force, [switch]$LocalOnly)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
@@ -22,7 +22,7 @@ if (git -C $root status --porcelain) { Write-Warning "Çalışma ağacında kayd
 
 # 1) derle (çalışan Atmos.exe kilitli olabileceği için geçici adla)
 & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\build.ps1" "AtmosRelease.exe"
-if (-not (Test-Path "$root\AtmosRelease.exe")) { throw "derleme başarısız" }
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$root\AtmosRelease.exe")) { throw "derleme başarısız" }
 
 # 2) paket klasörü
 $name = "Atmos-$Version-Windows-x64"
@@ -33,8 +33,8 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 Move-Item "$root\AtmosRelease.exe" "$stage\Atmos.exe" -Force
 # yalnızca çalışma için gerekenler (node.exe / .js / node_modules artık kullanılmıyor)
 New-Item -ItemType Directory -Force "$stage\depth" | Out-Null
-# lama_fp32.onnx (208 MB) artık pakette yok: katmanlı paralaks kapalı (bkz. Depth.LayersOn)
-foreach ($f in "onnxruntime.dll", "model.onnx", "upscale_x2.onnx") { Copy-Item "$root\depth\$f" "$stage\depth\$f" }
+# lama_fp32.onnx (208 MB): katmanlı derinlik için arka plan dolgusu
+foreach ($f in "onnxruntime.dll", "model.onnx", "lama_fp32.onnx", "upscale_x2.onnx") { Copy-Item "$root\depth\$f" "$stage\depth\$f" }
 Copy-Item "$root\release\BENIOKU.txt" "$stage\BENIOKU.txt"
 Copy-Item "$root\THIRD-PARTY-NOTICES.txt" "$stage\THIRD-PARTY-NOTICES.txt"
 Copy-Item "$root\LICENSE" "$stage\LICENSE.txt"
@@ -69,5 +69,6 @@ $updSha = (Get-FileHash $upd -Algorithm SHA256).Hash
 $enc = New-Object Text.UTF8Encoding($false)
 $json = '{ "version": "' + $Version + '", "url": "https://github.com/ismailkaraabc/atmos-wallpaper/releases/latest", "released": "' + (Get-Date -Format "yyyy-MM-dd") + '", ' +
     '"pkg": "https://github.com/ismailkaraabc/atmos-wallpaper/releases/download/v' + $Version + '/Atmos-' + $Version + '-update.zip", "pkgSha256": "' + $updSha + '", "pkgFrom": "' + $UpdateFrom + '" }'
-[IO.File]::WriteAllText((Join-Path $root "version.json"), $json + "`n", $enc)
+$manifest = if ($LocalOnly) { Join-Path $dist "version-$Version.json" } else { Join-Path $root "version.json" }
+[IO.File]::WriteAllText($manifest, $json + "`n", $enc)
 Write-Host "Tamam: $zip"

@@ -5,16 +5,17 @@ param([switch]$NoBuild, [int]$MinFps = 50)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $exe = Join-Path $root "AtmosTest.exe"
-$work = Join-Path $env:TEMP "AtmosTestRun"
+$work = Join-Path $env:TEMP ("AtmosTestRun-" + [guid]::NewGuid().ToString("N"))
+$env:ATMOS_DATA = Join-Path $work "data"
 New-Item -ItemType Directory -Force $work | Out-Null
-Get-ChildItem $work -File | Remove-Item -Force
+New-Item -ItemType Directory -Force "$env:ATMOS_DATA\depth" | Out-Null
 $results = New-Object System.Collections.ArrayList
 
 function Add-Result([string]$name, [bool]$ok, [string]$detail) {
     [void]$results.Add([pscustomobject]@{ Test = $name; Result = $(if ($ok) { "ok" } else { "FAIL" }); Detail = $detail })
 }
 function Run-Atmos([string[]]$a, [int]$timeoutSec = 90) {
-    $p = Start-Process -FilePath $exe -ArgumentList $a -PassThru
+    $p = Start-Process -WindowStyle Hidden -FilePath $exe -ArgumentList $a -PassThru
     if (-not $p.WaitForExit($timeoutSec * 1000)) { $p.Kill(); return -999 }
     return $p.ExitCode
 }
@@ -23,7 +24,7 @@ function Run-Atmos([string[]]$a, [int]$timeoutSec = 90) {
 if (-not $NoBuild) {
     & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\build.ps1" "AtmosTest.exe" | Out-Null
     Add-Result "build" ($LASTEXITCODE -eq 0 -and (Test-Path $exe)) "csc exit $LASTEXITCODE"
-    if (-not (Test-Path $exe)) { $results | Format-Table -AutoSize; exit 1 }
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $exe)) { $results | Format-Table -AutoSize; exit 1 }
 }
 
 # sınama görseli ve derinlik haritası (üretilir: depoda görsel taşımaya gerek yok)
@@ -46,6 +47,19 @@ $g = [System.Drawing.Graphics]::FromImage($bmp)
 $rect = New-Object System.Drawing.Rectangle 0, 0, 480, 270
 $br = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect, ([System.Drawing.Color]::Black), ([System.Drawing.Color]::White), 90
 $g.FillRectangle($br, $rect); $g.Dispose(); $bmp.Save($depth, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+
+# Build a private fixture with enough images for the list synchronization test.
+$md5 = [Security.Cryptography.MD5]::Create()
+$items = foreach ($i in 1..5) {
+    $file = Join-Path $work "sample$i.png"
+    Copy-Item -LiteralPath $photo -Destination $file
+    $raw = $file.ToLowerInvariant() + "|" + (Get-Item -LiteralPath $file).LastWriteTimeUtc.Ticks
+    $key = [BitConverter]::ToString($md5.ComputeHash([Text.Encoding]::UTF8.GetBytes($raw))).Replace("-","").Substring(0,20)
+    Copy-Item -LiteralPath $depth -Destination "$env:ATMOS_DATA\depth\$($key)_g.png"
+    @{Path=$file;Source="mountains"}
+}
+$md5.Dispose()
+@{Items=$items;Language="tr";OnboardingDone=$true} | ConvertTo-Json -Depth 5 | Set-Content "$env:ATMOS_DATA\atmos.json" -Encoding UTF8
 
 # 1) saf karar işlevleri
 $out = Join-Path $work "logic.txt"
@@ -86,6 +100,14 @@ if ((Test-Path $f1) -and (Test-Path $f2)) {
 } else { Add-Result "frame" $false "no output image" }
 
 # 4) canlı çizim (ekran dışında): hata yok, kare hızı eşiğin üstünde, görsel değişirken takılma yok
+foreach ($mode in 1..5) {
+    $frames = foreach ($time in 2,5) {
+        $file = Join-Path $work "weather-$mode-$time.png"
+        $exitCode = Run-Atmos @("--frame", "`"$photo`"", "`"$depth`"", "`"$file`"", "cam=0,weather=$mode", "$time")
+        if ($exitCode -eq 0 -and (Test-Path $file)) { (Get-FileHash $file).Hash }
+    }
+    Add-Result "weather $mode" (@($frames).Count -eq 2 -and $frames[0] -ne $frames[1]) "static camera, two times"
+}
 $live = Join-Path $work "live.png"
 $code = Run-Atmos @("--live-test", "`"$photo`"", "`"$depth`"", "`"$live`"", "screens=6000:0:1920:1080,sec=8,cam=1,fake=1,change=4") 60
 $txt = "$live.txt"
@@ -101,10 +123,11 @@ if (Test-Path $txt) {
 
 # 5) arayüz: liste eşitleme sınaması ve eşzamansız önizleme (pencere ekran dışında açılır)
 $shot = Join-Path $work "ui.png"
-$code = Run-Atmos @("--ui-test", "NavStudio", "4", "offscreen", "shot=`"$shot`"", "asyncpv", "synctest") 60
+$code = Run-Atmos @("--ui-test", "NavStudio", "4", "offscreen", "shot=`"$shot`"", "asyncpv", "synctest", "studiotest") 60
 $txt = "$shot.txt"
 if (Test-Path $txt) {
     $t = Get-Content $txt -Raw
+    Add-Result "ui: presets, focus and metadata" ($t -match "tools=ok") $t
     Add-Result "ui: list sync" ($t -match "sync=ok") $(if ($t -match "sync=([^\r\n]{0,60})") { "sync=" + $Matches[1] } else { "no sync line" })
     Add-Result "ui: preview loaded" ($t -match "pvLoads=[1-9]") $(if ($t -match "pvLoads=(\d+)") { "pvLoads=" + $Matches[1] } else { "no pvLoads" })
 } else { Add-Result "ui" $false "no output, exit $code" }

@@ -342,3 +342,20 @@ upd.ready¦Atmos {0} is installed and takes over after a restart¦Atmos {0} kuru
 upd.restart¦Restart¦Yeniden başlat¦Neu starten¦Reiniciar¦Redémarrer¦Reiniciar¦Riavvia¦Перезапустить¦再起動¦重启¦다시 시작¦Uruchom ponownie
 upd.done¦Updated to Atmos {0}¦Atmos {0} sürümüne güncellendi¦Auf Atmos {0} aktualisiert¦Actualizado a Atmos {0}¦Mis à jour vers Atmos {0}¦Atualizado para o Atmos {0}¦Aggiornato ad Atmos {0}¦Обновлено до Atmos {0}¦Atmos {0} に更新しました¦已更新到 Atmos {0}¦Atmos {0}(으)로 업데이트됨¦Zaktualizowano do Atmos {0}
 upd.installfail¦The update couldn't be installed, you can get it from the download page¦Güncelleme kurulamadı, indirme sayfasından kurabilirsin¦Das Update konnte nicht installiert werden, du findest es auf der Download-Seite¦No se pudo instalar la actualización, puedes obtenerla en la página de descargas¦La mise à jour n'a pas pu être installée, elle est disponible sur la page de téléchargement¦Não foi possível instalar a atualização, você pode obtê-la na página de downloads¦Impossibile installare l'aggiornamento, puoi scaricarlo dalla pagina di download¦Не удалось установить обновление, его можно скачать на странице загрузки¦更新をインストールできませんでした。ダウンロードページから入手できます¦无法安装更新，可前往下载页面获取¦업데이트를 설치하지 못했습니다. 다운로드 페이지에서 받을 수 있습니다¦Nie udało się zainstalować aktualizacji, możesz ją pobrać ze strony pobierania
+scene.auto¦Adapt to photo¦Fotoğrafa uyarla¦An Foto anpassen¦Adaptar a la foto¦Adapter à la photo¦Adaptar à foto¦Adatta alla foto¦Подстроить под фото¦写真に合わせる¦适配照片¦사진에 맞추기¦Dopasuj do zdjęcia
+scene.pick¦Shift + click to focus¦Odak için Shift + tıkla¦Fokus mit Umschalt + Klick¦Mayús + clic para enfocar¦Maj + clic pour cibler¦Shift + clique para focar¦Maiusc + clic per mettere a fuoco¦Shift + щелчок для фокуса¦Shift + クリックでピント合わせ¦Shift + 点击对焦¦Shift + 클릭으로 초점 설정¦Shift + kliknięcie ustawia ostrość
+scene.layers¦Layered depth¦Katmanlı derinlik¦Ebenentiefe¦Profundidad por capas¦Profondeur en calques¦Profundidade em camadas¦Profondità a livelli¦Послойная глубина¦レイヤー奥行き¦分层景深¦레이어 깊이¦Głębia warstwowa
+preset.natural¦Natural¦Doğal¦Natürlich¦Natural¦Naturel¦Natural¦Naturale¦Естественный¦自然¦自然¦자연스러운¦Naturalny
+preset.deep¦Perspective¦Perspektif¦Perspektive¦Perspectiva¦Perspective¦Perspetiva¦Prospettiva¦Перспектива¦遠近感¦透视¦원근감¦Perspektywa
+wx.label¦Atmosphere¦Atmosfer¦Atmosphäre¦Atmósfera¦Atmosphère¦Atmosfera¦Atmosfera¦Атмосфера¦雰囲気¦氛围¦분위기¦Atmosfera
+wx.rain¦Rain¦Yağmur¦Regen¦Lluvia¦Pluie¦Chuva¦Pioggia¦Дождь¦雨¦雨¦비¦Deszcz
+wx.snow¦Snow¦Kar¦Schnee¦Nieve¦Neige¦Neve¦Neve¦Снег¦雪¦雪¦눈¦Śnieg
+wx.fog¦Mist¦Sis¦Nebel¦Niebla¦Brume¦Névoa¦Nebbia¦Туман¦霧¦雾¦안개¦Mgła
+wx.water¦Ripples¦Dalgalar¦Wellen¦Ondas¦Ondes¦Ondas¦Onde¦Рябь¦波紋¦涟漪¦물결¦Fale
+wx.cloud¦Clouds¦Bulutlar¦Wolken¦Nubes¦Nuages¦Nuvens¦Nuvole¦Облака¦雲¦云¦구름¦Chmury
+wx.day¦Light by time of day¦Saate göre ışık¦Licht nach Tageszeit¦Luz según la hora¦Lumière selon l’heure¦Luz conforme a hora¦Luce secondo l’ora¦Свет по времени суток¦時間帯別の光¦按时间调节光线¦시간대별 조명¦Światło według pory dnia
+vf.wide¦Landscape¦Yatay¦Querformat¦Horizontal¦Paysage¦Paisagem¦Orizzontale¦Альбомная¦横長¦横向¦가로¦Poziome
+vf.tall¦Portrait¦Dikey¦Hochformat¦Vertical¦Portrait¦Retrato¦Verticale¦Книжная¦縦長¦纵向¦세로¦Pionowe
+vf.warm¦Warm¦Sıcak¦Warm¦Cálido¦Chaud¦Quente¦Caldo¦Тёплые¦暖色¦暖色¦따뜻한 색¦Ciepłe
+vf.cool¦Cool¦Soğuk¦Kühl¦Frío¦Froid¦Frio¦Freddo¦Холодные¦寒色¦冷色¦차가운 색¦Zimne
+scene.adapt¦Limit motion by scene¦Hareketi sahneye göre sınırla¦Bewegung je Szene begrenzen¦Limitar según la escena¦Limiter selon la scène¦Limitar por cena¦Limita in base alla scena¦Ограничить по сцене¦シーンに応じて動きを制限¦按场景限制运动¦장면별 움직임 제한¦Ogranicz ruch według sceny
